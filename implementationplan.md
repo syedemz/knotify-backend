@@ -1,5 +1,5 @@
 project: knotify-backend
-last_updated: 2026-11-08 # phase 14 (Supabase alternative to Aurora RDS + private VPC) added; PRD + detailed TDD plan in features/feature-1-*; see implementationplan/phase-14-supabase-alternative.md
+last_updated: 2026-11-27 # phase 15 "Core features" added (counterpart to knotify-frontend phase 17); absorbs former phase 12 "S3 photos and uploads" which is deleted from the index. Spec: knotify-frontend/docs/superpowers/specs/2026-11-27-phase-17-core-features-design.md
 
 phases:
 
@@ -75,12 +75,6 @@ phases:
   ready: false
   done: false
 
-- phase: 12
-  title: S3 photos and uploads
-  file: implementationplan/phase-12-s3-photos.md
-  ready: false
-  done: false
-
 - phase: 14
   title: Supabase alternative to Aurora RDS and private VPC (dev cost reduction; prod-capable)
   file: implementationplan/phase-14-supabase-alternative.md
@@ -94,3 +88,16 @@ phases:
   # Detailed TDD plan: features/feature-1-supabase-alternative-plan.md
   # Note: phase 13 (premium subscriptions) PRD file exists at implementationplan/phase-13-premium-subscriptions.md
   # but is not currently indexed here — pre-existing inconsistency, not introduced by this phase.
+
+- phase: 15
+  title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
+  file: implementationplan/phase-15-core-features.md
+  ready: false
+  done: false
+  # Counterpart to knotify-frontend phase 17. Absorbs former phase 12 "S3 photos and uploads"
+  # (which was never started) with the architectural reshape of two sex-partitioned buckets
+  # instead of one. Also covers: filter schema + deck-Lambda filtering + deck shuffle + endless loop
+  # (req #4, #5), push-device table + fan-out + notifications history (req #1), chat pagination
+  # contract-lock test (req #2), block cascade correctness + can-request preflight (req #3),
+  # profile PATCH immutable-field enforcement (req #6), S3 upload infra end-to-end (req #7).
+  # Spec: knotify-frontend/docs/superpowers/specs/2026-11-27-phase-17-core-features-design.md

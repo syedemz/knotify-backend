@@ -1,0 +1,176 @@
+================================================================================
+knotify-backend — Database tables summary
+Source of truth: infrastructure/db/migrations/
+Tables covered: users (profile), siblings, deck_view (materialized view)
+Generated: 2026-06-25
+================================================================================
+
+
+================================================================================
+1. USERS  (the primary profile table)
+================================================================================
+Migration: 0002_create_users.sql
+Architecture reference: architecture.md §5.1
+Primary key: user_id (UUID — Cognito sub)
+Soft delete: deleted_at IS NULL marks a live row
+Generated column: age is GENERATED ALWAYS AS (_age_from_birthday(birthday)) STORED
+                   — never write directly; recomputed from birthday
+
+Identity / signup
+-----------------
+  user_id                       UUID            PRIMARY KEY (Cognito sub)
+  email                         TEXT            UNIQUE, NOT NULL, CHECK email_format
+  phone_number                  TEXT            nullable
+  username                      TEXT            nullable at bootstrap, required at profile completion
+
+Immutable-after-set (NULL at bootstrap, locked by trigger in 0008)
+------------------------------------------------------------------
+  first_name                    TEXT
+  last_name                     TEXT
+  sex                           TEXT            CHECK IN ('Male','Female')
+  birthday                      DATE
+  religion                      TEXT
+  subsect                       TEXT
+
+Mutable profile fields
+----------------------
+  age                           INTEGER         GENERATED ALWAYS AS (_age_from_birthday(birthday)) STORED
+  chosen_profile_avatar         TEXT
+  photo_url                     TEXT
+  college_name                  TEXT
+  current_residence_city        TEXT
+  current_residence_country     TEXT
+  resident_country_code         CHAR(2)
+  district                      TEXT
+  education_level               TEXT
+  employer_name                 TEXT
+  employment_type               TEXT
+  family_residence_address      TEXT
+  father_retired                TEXT
+  fathers_job                   TEXT
+  fathers_name                  TEXT
+  graduation_year               INTEGER
+  has_children                  BOOLEAN
+  higher_secondary              TEXT
+  higher_secondary_passing_year INTEGER
+  highest_degree                TEXT
+  high_school                   TEXT
+  high_school_passing_year      INTEGER
+  job_title                     TEXT
+  marital_status                TEXT
+  marriage_time                 TEXT
+  mother_retired                TEXT
+  mothers_job                   TEXT
+  mothers_name                  TEXT
+  move_abroad                   BOOLEAN
+  office_address                TEXT
+  partners_religious_level      TEXT
+  professional_category         TEXT
+  profile_complete_verified     BOOLEAN         DEFAULT false
+  relation                      TEXT
+  religious_level               TEXT
+  salary_range                  TEXT
+
+Preferences / matching
+----------------------
+  preferences                   JSONB           DEFAULT '{}'::jsonb   (GIN-indexed)
+  preference_vector             vector(20)      pgvector, HNSW cosine index
+
+Audit
+-----
+  created_at                    TIMESTAMPTZ     NOT NULL, DEFAULT NOW()
+  updated_at                    TIMESTAMPTZ     NOT NULL, DEFAULT NOW()
+  deleted_at                    TIMESTAMPTZ     nullable (soft-delete marker)
+
+Constraints
+-----------
+  email_format                  CHECK email matches '^[^@]+@[^@]+\.[^@]+$'
+  profile_complete_requires_required_fields
+                                CHECK profile_complete_verified = false
+                                OR (first_name, last_name, sex, birthday, username all NOT NULL)
+  Plus an immutable-fields trigger (migration 0008) locking the six
+  immutable-after-set columns once written; soft-delete rewrite exception
+  added in migration 0018.
+
+Indexes
+-------
+  idx_users_sex_country_religion  (sex, current_residence_country, religion) WHERE deleted_at IS NULL
+  idx_users_age                   (age) WHERE deleted_at IS NULL
+  idx_users_prefs_gin             GIN (preferences)
+  idx_users_vector                HNSW (preference_vector vector_cosine_ops)
+  (username UNIQUE constraint added later in migration 0010)
+
+
+================================================================================
+2. SIBLINGS  (1-to-many with users)
+================================================================================
+Migration: 0003_create_siblings.sql
+Architecture reference: architecture.md §5.1
+Primary key: sibling_id (UUID, gen_random_uuid())
+Foreign key: user_id -> users(user_id) ON DELETE CASCADE
+
+Columns
+-------
+  sibling_id                    UUID            PRIMARY KEY DEFAULT gen_random_uuid()
+  user_id                       UUID            NOT NULL, FK -> users(user_id) ON DELETE CASCADE
+  name                          TEXT            free-text sibling name
+  gender                        TEXT            free-text (no CHECK)
+  sibling_age                   TEXT            stored as TEXT (e.g. "28", "late 20s")
+  marital_status                TEXT
+  profession                    TEXT
+  created_at                    TIMESTAMPTZ     DEFAULT NOW()
+
+Indexes
+-------
+  idx_siblings_user             (user_id) — supports "all siblings for user" lookup
+
+
+================================================================================
+3. DECK_VIEW  (materialized view — NOT a base table)
+================================================================================
+Migrations: 0009_deck_view.sql  (initial 14 cols)
+            0011_deck_view_extended.sql  (+preference_vector, +religion = 16 cols)
+            0014_refresh_deck_view_security_definer.sql
+            0015_refresh_deck_view_schema_qualify.sql
+
+Definition (current, post-0011):
+    CREATE MATERIALIZED VIEW deck_view AS
+    SELECT ...projected columns...
+    FROM users
+    WHERE deleted_at IS NULL
+      AND profile_complete_verified = true;
+
+Projected columns (data types inherited from users)
+---------------------------------------------------
+  user_id                       UUID
+  email                         TEXT
+  age                           INTEGER
+  chosen_profile_avatar         TEXT
+  current_residence_city        TEXT
+  current_residence_country     TEXT
+  first_name                    TEXT
+  job_title                     TEXT
+  last_name                     TEXT
+  photo_url                     TEXT
+  profile_complete_verified     BOOLEAN
+  resident_country_code         CHAR(2)
+  sex                           TEXT
+  username                      TEXT
+  preference_vector             vector(20)      (added in 0011)
+  religion                      TEXT            (added in 0011)
+
+Indexes
+-------
+  idx_deck_user                 UNIQUE (user_id)
+                                — required for REFRESH MATERIALIZED VIEW CONCURRENTLY
+
+Refresh
+-------
+  refresh_deck_view() SQL function wraps
+    REFRESH MATERIALIZED VIEW CONCURRENTLY deck_view;
+  SELECT on deck_view granted to app_user (Lambda role).
+  EXECUTE on refresh_deck_view() NOT granted to app_user — admin/scheduler only.
+
+================================================================================
+End of summary
+================================================================================
