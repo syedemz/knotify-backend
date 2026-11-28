@@ -46,5 +46,7 @@ output "role_arns" {
     hard_delete_user_chat_messages = aws_iam_role.hard_delete_user_chat_messages.arn
     # Story 15.F1.5 — uploads_writer IAM role (S3 PutObject presign + DB sex lookup)
     uploads_writer = aws_iam_role.uploads_writer.arn
+    # Story 15.F2.2 — notifications_reader IAM role (DynamoDB Query + UpdateItem on Notifications)
+    notifications_reader = aws_iam_role.notifications_reader.arn
   }
 }

@@ -153,6 +153,8 @@ package-all:
 	$(MAKE) package FUNC=hard_delete_user_chat_messages
 	@echo "[package-all] Building uploads function ..."
 	$(MAKE) package FUNC=uploads
+	@echo "[package-all] Building notifications function ..."
+	$(MAKE) package FUNC=notifications
 	@echo "[package-all] Done — all artifacts in $(BUILD_DIR)/"
 
 # ---------------------------------------------------------------------------

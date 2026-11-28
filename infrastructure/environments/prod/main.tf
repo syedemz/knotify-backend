@@ -1737,6 +1737,65 @@ resource "aws_lambda_permission" "uploads_api_gateway" {
 }
 
 # ---------------------------------------------------------------------------
+# knotify-notifications Lambda — story 15.F2.2 (prod mirror)
+#
+# PROD NOTE: authored for `terraform plan`; apply gated per PROD_CUTOVER.md.
+# Mirrors the dev wiring (identical role, module configuration).
+#
+# Handles two routes:
+#   GET  /v1/notifications?limit=N      — newest rows for the caller
+#   POST /v1/notifications/mark-all-read — bulk set read_at on unread rows
+# ---------------------------------------------------------------------------
+
+module "notifications_reader" {
+  source = "../../modules/notifications_reader"
+
+  function_name = "knotify-notifications-${var.environment}"
+  filename      = "${path.module}/../../../build/notifications.zip"
+  role_arn      = module.iam_roles.role_arns["notifications_reader"]
+
+  layers = [
+    module.observability_layer.layer_arn,
+  ]
+
+  vpc_config = local.db_vpc_config
+
+  table_notifications_name = module.dynamodb.notifications_table_name
+}
+
+resource "aws_apigatewayv2_integration" "notifications_reader" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.notifications_reader.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "get_notifications" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/notifications"
+  target             = "integrations/${aws_apigatewayv2_integration.notifications_reader.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "post_notifications_mark_all_read" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/notifications/mark-all-read"
+  target             = "integrations/${aws_apigatewayv2_integration.notifications_reader.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_lambda_permission" "notifications_reader_api_gateway" {
+  statement_id  = "AllowNotificationsReaderAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.notifications_reader.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/notifications*"
+}
+
+# ---------------------------------------------------------------------------
 # Photos CloudFront distributions — story 15.F1.6
 # ---------------------------------------------------------------------------
 

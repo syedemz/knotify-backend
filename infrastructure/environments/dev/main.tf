@@ -1883,6 +1883,93 @@ resource "aws_lambda_permission" "uploads_api_gateway" {
 }
 
 # ---------------------------------------------------------------------------
+# knotify-notifications Lambda — story 15.F2.2
+#
+# Handles two routes:
+#   GET  /v1/notifications?limit=N      — newest rows for the caller (limit [1,50])
+#   POST /v1/notifications/mark-all-read — bulk set read_at on unread rows
+#
+# Reads from the existing DynamoDB Notifications table (phase 8).
+# No Postgres access, no CloudFront, no S3 — DynamoDB only.
+#
+# Uses the notifications_reader IAM role (dynamodb:Query + dynamodb:UpdateItem
+# on the Notifications table and its UnreadIndex GSI).
+#
+# Placed in the VPC (private subnets + lambda SG) to reach the DynamoDB VPC
+# endpoint, consistent with push_tokens and other REST Lambdas.
+# Shed VPC cost when use_supabase=true; local.db_vpc_config is null in that
+# case and the Lambda reaches DynamoDB via the public endpoint.
+# ---------------------------------------------------------------------------
+
+module "notifications_reader" {
+  source = "../../modules/notifications_reader"
+
+  function_name = "knotify-notifications-${var.environment}"
+  filename      = "${path.module}/../../../build/notifications.zip"
+  role_arn      = module.iam_roles.role_arns["notifications_reader"]
+
+  layers = [
+    module.observability_layer.layer_arn,
+  ]
+
+  # In VPC solely to reach the DynamoDB VPC endpoint (no Aurora access).
+  # Shed VPC cost when use_supabase=true; local.db_vpc_config is null in
+  # that case and notifications can reach DynamoDB via the public endpoint.
+  vpc_config = local.db_vpc_config
+
+  table_notifications_name = module.dynamodb.notifications_table_name
+}
+
+# ---------------------------------------------------------------------------
+# API Gateway wiring — story 15.F2.2
+#
+# One integration + two routes + one Lambda permission.
+# Routes use JWT authorization (Cognito User Pool, same authorizer as all
+# other routes in the HTTP API).
+#
+# Lambda permission source_arn MUST use api_execution_arn (not default_stage_arn).
+# Per hotfix #86: using default_stage_arn causes 5xx with no Lambda invocation
+# log entry because it is the management ARN, not the execute-api principal ARN.
+# ---------------------------------------------------------------------------
+
+resource "aws_apigatewayv2_integration" "notifications_reader" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.notifications_reader.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "get_notifications" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/notifications"
+  target             = "integrations/${aws_apigatewayv2_integration.notifications_reader.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "post_notifications_mark_all_read" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/notifications/mark-all-read"
+  target             = "integrations/${aws_apigatewayv2_integration.notifications_reader.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# Lambda permission — scoped to notifications routes on this API.
+# source_arn uses api_execution_arn (execute-api ARN) per hotfix #86 lesson.
+resource "aws_lambda_permission" "notifications_reader_api_gateway" {
+  statement_id  = "AllowNotificationsReaderAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.notifications_reader.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  # Scoped to all routes on this API under /v1/notifications*.
+  # The route-level JWT authorizer already gates access so wildcard
+  # source_arn within this API is safe.
+  source_arn = "${module.api_gateway.api_execution_arn}/*/*/v1/notifications*"
+}
+
+# ---------------------------------------------------------------------------
 # Photos CloudFront distributions — story 15.F1.6
 #
 # Two CloudFront distributions, one per sex-partitioned photo bucket.

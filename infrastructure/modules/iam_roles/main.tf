@@ -1932,3 +1932,63 @@ resource "aws_iam_role_policy" "uploads_writer_cf_signing_keys" {
   role   = aws_iam_role.uploads_writer.name
   policy = data.aws_iam_policy_document.uploads_writer_cf_signing_keys.json
 }
+
+# ===========================================================================
+# Role: notifications_reader (story 15.F2.2)
+#
+# For the knotify-notifications Lambda that serves:
+#   GET  /v1/notifications?limit=N    — newest rows for the caller
+#   POST /v1/notifications/mark-all-read — bulk set read_at on unread rows
+#
+# INSIDE the VPC: placed in private subnets with the lambda security group
+# to reach the DynamoDB VPC endpoint (consistent with push_tokens and other
+# REST Lambdas that access DynamoDB but not Aurora).
+# Shed VPC cost when use_supabase=true via the optional vpc_config variable
+# on the module (same pattern as push_tokens).
+#
+# Least-privilege DynamoDB permissions on the Notifications table only:
+#   dynamodb:Query      — GET /v1/notifications (main table, newest-first)
+#                         + mark-all-read (UnreadIndex GSI, fetch unread rows)
+#   dynamodb:UpdateItem — mark-all-read (set read_at on each unread row)
+#
+# Both actions are scoped to the Notifications table ARN.  The GSI does not
+# require a separate ARN — Query on a GSI is covered by the table ARN with
+# /index/* or by the table ARN alone (AWS will accept either; table ARN is
+# simpler and correct per IAM docs).
+# ===========================================================================
+
+resource "aws_iam_role" "notifications_reader" {
+  name               = "knotify-${var.environment}-notifications-reader"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+# VPC access — Lambda runs inside the VPC (private subnets + lambda SG)
+# to reach the DynamoDB VPC endpoint.  Consistent with push_tokens.
+resource "aws_iam_role_policy_attachment" "notifications_reader_vpc_access" {
+  role       = aws_iam_role.notifications_reader.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+# DynamoDB Query + UpdateItem on Notifications — scoped to exact table ARN.
+# Default wildcard fallback is used only in isolated IAM unit tests.
+data "aws_iam_policy_document" "notifications_reader_dynamodb" {
+  statement {
+    sid    = "NotificationsQueryAndUpdate"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+      "dynamodb:UpdateItem",
+    ]
+    resources = [
+      var.notifications_table_arn != "" ? var.notifications_table_arn : "arn:aws:dynamodb:*:*:table/Notifications",
+      # Include the UnreadIndex GSI ARN so Query on the GSI is explicitly allowed.
+      var.notifications_table_arn != "" ? "${var.notifications_table_arn}/index/UnreadIndex" : "arn:aws:dynamodb:*:*:table/Notifications/index/UnreadIndex",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "notifications_reader_dynamodb" {
+  name   = "notifications-reader-dynamodb"
+  role   = aws_iam_role.notifications_reader.name
+  policy = data.aws_iam_policy_document.notifications_reader_dynamodb.json
+}
