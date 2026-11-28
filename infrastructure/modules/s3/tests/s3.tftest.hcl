@@ -50,8 +50,8 @@ mock_provider "random" {}
 # ---------------------------------------------------------------------------
 
 variables {
-  environment             = "test"
-  vpc_id                  = "vpc-00000000000000001"
+  environment = "test"
+  vpc_id      = "vpc-00000000000000001"
   private_route_table_ids = [
     "rtb-00000000000000001",
     "rtb-00000000000000002",
@@ -226,10 +226,10 @@ run "male_bucket_lifecycle_staging_expires_1_day" {
       length([
         for rule in aws_s3_bucket_lifecycle_configuration.male.rule :
         rule if rule.id == "delete-orphans" &&
-                length(rule.expiration) > 0 &&
-                rule.expiration[0].days == 1 &&
-                length(rule.filter) > 0 &&
-                rule.filter[0].prefix == "uploads/staging/"
+        length(rule.expiration) > 0 &&
+        rule.expiration[0].days == 1 &&
+        length(rule.filter) > 0 &&
+        rule.filter[0].prefix == "uploads/staging/"
       ]) == 1
     )
     error_message = "Male bucket must have a 'delete-orphans' lifecycle rule expiring uploads/staging/ objects after 1 day"
@@ -248,10 +248,10 @@ run "female_bucket_lifecycle_staging_expires_1_day" {
       length([
         for rule in aws_s3_bucket_lifecycle_configuration.female.rule :
         rule if rule.id == "delete-orphans" &&
-                length(rule.expiration) > 0 &&
-                rule.expiration[0].days == 1 &&
-                length(rule.filter) > 0 &&
-                rule.filter[0].prefix == "uploads/staging/"
+        length(rule.expiration) > 0 &&
+        rule.expiration[0].days == 1 &&
+        length(rule.filter) > 0 &&
+        rule.filter[0].prefix == "uploads/staging/"
       ]) == 1
     )
     error_message = "Female bucket must have a 'delete-orphans' lifecycle rule expiring uploads/staging/ objects after 1 day"
@@ -271,10 +271,10 @@ run "male_bucket_lifecycle_intelligent_tiering_30_days" {
       length([
         for rule in aws_s3_bucket_lifecycle_configuration.male.rule :
         rule if rule.id == "intelligent-tiering" &&
-                length([
-                  for t in rule.transition :
-                  t if t.days == 30 && t.storage_class == "STANDARD_IA"
-                ]) > 0
+        length([
+          for t in rule.transition :
+          t if t.days == 30 && t.storage_class == "STANDARD_IA"
+        ]) > 0
       ]) == 1
     )
     error_message = "Male bucket must have an 'intelligent-tiering' lifecycle rule transitioning to STANDARD_IA after 30 days"
@@ -293,10 +293,10 @@ run "female_bucket_lifecycle_intelligent_tiering_30_days" {
       length([
         for rule in aws_s3_bucket_lifecycle_configuration.female.rule :
         rule if rule.id == "intelligent-tiering" &&
-                length([
-                  for t in rule.transition :
-                  t if t.days == 30 && t.storage_class == "STANDARD_IA"
-                ]) > 0
+        length([
+          for t in rule.transition :
+          t if t.days == 30 && t.storage_class == "STANDARD_IA"
+        ]) > 0
       ]) == 1
     )
     error_message = "Female bucket must have an 'intelligent-tiering' lifecycle rule transitioning to STANDARD_IA after 30 days"
