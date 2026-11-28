@@ -128,13 +128,18 @@ def _friendship_exists(aurora_conn, id_a: str, id_b: str) -> bool:
 
 
 def _friend_request_exists(aurora_conn, id_a: str, id_b: str) -> bool:
-    """Return True if any pending friend_request row exists between the pair."""
+    """Return True if any pending friend_request row exists between the pair.
+
+    Column names per migration 0005: from_user_id / to_user_id.
+    (Earlier versions of this helper used requester_id/receiver_id which
+    do not exist in the schema — fixed in story 15.F4.1 audit.)
+    """
     with aurora_conn.cursor() as cur:
         cur.execute(
             """
             SELECT 1 FROM friend_requests
-            WHERE (requester_id = %s::uuid AND receiver_id = %s::uuid)
-               OR (requester_id = %s::uuid AND receiver_id = %s::uuid)
+            WHERE (from_user_id = %s::uuid AND to_user_id = %s::uuid)
+               OR (from_user_id = %s::uuid AND to_user_id = %s::uuid)
             LIMIT 1
             """,
             (id_a, id_b, id_b, id_a),
@@ -292,11 +297,12 @@ def test_given_friends_when_a_blocks_b_then_block_created_and_friendship_destroy
                 (user_a_col, user_b_col),
             )
 
-        # Seed a pending friend_request row (optional; verifies cleanup)
+        # Seed a pending friend_request row (optional; verifies cleanup).
+        # Column names per migration 0005: from_user_id / to_user_id.
         with aurora_conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO friend_requests (requester_id, receiver_id, status, created_at)
+                INSERT INTO friend_requests (from_user_id, to_user_id, status, created_at)
                 VALUES (%s::uuid, %s::uuid, 'pending', NOW())
                 """,
                 (a_id, b_id),
@@ -446,14 +452,15 @@ def test_given_friends_when_a_blocks_b_then_block_created_and_friendship_destroy
                     file=sys.stderr,
                 )
 
-        # Remove friend_request rows
+        # Remove friend_request rows.
+        # Column names per migration 0005: from_user_id / to_user_id.
         if b_id is not None:
             try:
                 with aurora_conn.cursor() as cur:
                     cur.execute(
                         "DELETE FROM friend_requests WHERE "
-                        "(requester_id = %s::uuid AND receiver_id = %s::uuid) "
-                        "OR (requester_id = %s::uuid AND receiver_id = %s::uuid)",
+                        "(from_user_id = %s::uuid AND to_user_id = %s::uuid) "
+                        "OR (from_user_id = %s::uuid AND to_user_id = %s::uuid)",
                         (a_id, b_id, b_id, a_id),
                     )
             except Exception as exc:

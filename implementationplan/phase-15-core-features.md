@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F3.2 done — new infrastructure/src/tests/integration/test_chat_pagination.py contract-lock test; seeds 55 messages with deterministic 1-sec timestamps, three-page pagination via messagesByChatRoom(limit=20/30/30, nextToken chained); asserts correct page sizes (20/30/5), correct SK ordering (newest-first), non-null/null nextToken at each stage; uses correct created_at_message_id DynamoDB SK attribute name; skip-gated on AWS_REGION; no implementation changes needed — phase 8 pagination was correct.)
+last_updated: 2026-11-28 (15.F4.1 done — audit confirmed blocks handler already cascades friendship/friend_requests/room-deactivation; two gaps filled: listMyRooms now filters status=deactivated rooms; messagesByChatRoom now returns RoomDeactivated on deactivated rooms; test_blocks.py wrong column names (requester_id→from_user_id, receiver_id→to_user_id) fixed; 6 new unit tests in test_f4_1_block_cascade.py + 2 new integration tests IT-F4.1-1/IT-F4.1-2 in test_blocks_chat_integration.py)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -257,7 +257,7 @@ stories:
   - id: 15.F4.1
     title: Block cascade correctness — audit existing phase-6/phase-8 behavior, gap-fill only
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: []
     tracking_issue: 215
     acceptance_criteria:
