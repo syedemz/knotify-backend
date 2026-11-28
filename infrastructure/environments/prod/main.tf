@@ -259,6 +259,11 @@ module "iam_roles" {
   # Forward references — Terraform resolves these after module "s3" is declared below.
   male_photo_bucket_arn   = module.s3.male_bucket_arn
   female_photo_bucket_arn = module.s3.female_bucket_arn
+
+  # Scope uploads_writer role's secretsmanager:GetSecretValue to the CF signing key
+  # secrets (story 15.F1.6). Forward references resolved after module "photos_cloudfront".
+  male_cf_signing_key_secret_arn   = module.photos_cloudfront.male_cf_signing_key_secret_arn
+  female_cf_signing_key_secret_arn = module.photos_cloudfront.female_cf_signing_key_secret_arn
 }
 
 # ---------------------------------------------------------------------------
@@ -1685,6 +1690,13 @@ module "uploads" {
     EDGE_SECRET        = module.cloudfront.edge_secret
     MALE_BUCKET_NAME   = module.s3.male_bucket_name
     FEMALE_BUCKET_NAME = module.s3.female_bucket_name
+    # CloudFront signed-URL config — story 15.F1.6
+    MALE_CF_DOMAIN               = module.photos_cloudfront.male_cf_domain
+    FEMALE_CF_DOMAIN             = module.photos_cloudfront.female_cf_domain
+    MALE_CF_KEY_PAIR_ID          = module.photos_cloudfront.male_cf_key_pair_id
+    FEMALE_CF_KEY_PAIR_ID        = module.photos_cloudfront.female_cf_key_pair_id
+    MALE_CF_SIGNING_KEY_SECRET   = module.photos_cloudfront.male_cf_signing_key_secret_name
+    FEMALE_CF_SIGNING_KEY_SECRET = module.photos_cloudfront.female_cf_signing_key_secret_name
   })
 }
 
@@ -1722,4 +1734,21 @@ resource "aws_lambda_permission" "uploads_api_gateway" {
   qualifier     = "live"
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/profile*"
+}
+
+# ---------------------------------------------------------------------------
+# Photos CloudFront distributions — story 15.F1.6
+# ---------------------------------------------------------------------------
+
+module "photos_cloudfront" {
+  source = "../../modules/photos_cloudfront"
+
+  environment = var.environment
+
+  male_bucket_name     = module.s3.male_bucket_name
+  male_bucket_arn      = module.s3.male_bucket_arn
+  male_bucket_domain   = module.s3.male_bucket_regional_domain_name
+  female_bucket_name   = module.s3.female_bucket_name
+  female_bucket_arn    = module.s3.female_bucket_arn
+  female_bucket_domain = module.s3.female_bucket_regional_domain_name
 }

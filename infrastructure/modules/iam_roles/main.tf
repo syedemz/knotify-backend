@@ -1908,3 +1908,27 @@ resource "aws_iam_role_policy" "uploads_writer_s3_put" {
   role   = aws_iam_role.uploads_writer.name
   policy = data.aws_iam_policy_document.uploads_writer_s3_put.json
 }
+
+# GetSecretValue on the CloudFront signing key secrets so any Lambda using
+# sign_photo_url (knotify_obs._sign_url) can fetch the RSA private key PEM.
+# ARN fallback patterns used in IAM unit tests (photos_cloudfront module not
+# in scope for those tests) — the fallbacks validate but do not match real secrets.
+data "aws_iam_policy_document" "uploads_writer_cf_signing_keys" {
+  statement {
+    sid    = "ReadCFSigningKeys"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+    ]
+    resources = [
+      var.male_cf_signing_key_secret_arn != "" ? var.male_cf_signing_key_secret_arn : "${local.sm_arn_prefix}:secret:knotify-*/cf-signing-key-male-*",
+      var.female_cf_signing_key_secret_arn != "" ? var.female_cf_signing_key_secret_arn : "${local.sm_arn_prefix}:secret:knotify-*/cf-signing-key-female-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "uploads_writer_cf_signing_keys" {
+  name   = "uploads-writer-cf-signing-keys"
+  role   = aws_iam_role.uploads_writer.name
+  policy = data.aws_iam_policy_document.uploads_writer_cf_signing_keys.json
+}
