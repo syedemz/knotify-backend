@@ -1,6 +1,6 @@
 {
-  "_comment": "Type guard for the knotify Postgres schema. Updated after each migration that touches column shapes. Consumers import this to validate runtime query results against the declared column set. Generated from migrations 0000-0023.",
-  "version": "0023",
+  "_comment": "Type guard for the knotify Postgres schema. Updated after each migration that touches column shapes. Consumers import this to validate runtime query results against the declared column set. Generated from migrations 0000-0024.",
+  "version": "0024",
   "tables": {
     "users": {
       "columns": {
@@ -55,6 +55,8 @@
         "deck_filter_preferences":           { "type": "jsonb",       "nullable": false, "default": "{}",   "added_in": "0023" },
         "inbound_profession_filter_enabled": { "type": "boolean",     "nullable": false, "default": false,  "added_in": "0023" },
         "inbound_profession_filter_values":  { "type": "text[]",      "nullable": false, "default": "{}",   "added_in": "0023" },
+        "selfie_key":                        { "type": "text",        "nullable": true,                     "added_in": "0024" },
+        "profile_image_keys":               { "type": "text[]",      "nullable": false, "default": "{}",   "added_in": "0024" },
         "created_at":                        { "type": "timestamptz", "nullable": false },
         "updated_at":                        { "type": "timestamptz", "nullable": false },
         "deleted_at":                        { "type": "timestamptz", "nullable": true  }

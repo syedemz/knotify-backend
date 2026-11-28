@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F7.1 done — PATCH /v1/profile/me immutable-field enforcement: IMMUTABLE_PROFILE_FIELDS frozenset (20 fields) added as module-level public constant; _check_immutable_fields return type changed from list[str] to str|None (first violation); error response changed from {error,fields} to {code,field} singular; _MUTABLE_FIELDS pruned to remove 7 newly-immutable fields (fathers_name, mothers_name, college_name, higher_secondary, high_school, higher_secondary_passing_year, high_school_passing_year, username); 60 new unit tests in test_f7_1_immutable_fields.py + 10 skip-gated integration tests in test_profile_immutable_fields.py; 137 total profile unit tests pass; terraform fmt clean)
+last_updated: 2026-11-28 (15.F8.1 done — schema migration 0024 adds selfie_key TEXT NULL + profile_image_keys TEXT[] NOT NULL DEFAULT '{}' to users table; db-schema.json version bumped to 0024 with both columns added; rollback migration cleanly drops both columns; no indexes needed; terraform fmt clean)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -437,7 +437,7 @@ stories:
   - id: 15.F8.1
     title: Schema additions — users.selfie_key + users.profile_image_keys
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.4]
     tracking_issue: 222
     acceptance_criteria:
