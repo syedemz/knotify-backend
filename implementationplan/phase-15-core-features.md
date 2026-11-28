@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F4.2 done — POST /v1/friend-requests now returns 403 {"code":"blocked","message":""} when is_blocked() detects block in either direction; changed from old 409 {"error":"blocked"}; 5 new unit tests in test_f4_2_block_gate.py; existing test_handler_unit.py blocked test updated to new 403 shape; 3 integration tests in test_f4_2_block_gate_integration.py skip-gated; test_friends.py AC-BLOCK assertion updated to 403)
+last_updated: 2026-11-28 (15.F4.3 done — new can_request Lambda at infrastructure/src/functions/can_request/handler.py; GET /v1/users/{userId}/can-request 5-step ladder (blocked, criteria_not_met, already_friends, request_pending, can_request:true); new Terraform module infrastructure/modules/can_request/ + can_request_reader IAM role; both dev+prod wired with JWT-authed API GW route; 19 unit tests pass; 6 integration tests skip-gated; build/can_request.zip built; terraform validate clean on both envs)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -296,7 +296,7 @@ stories:
   - id: 15.F4.3
     title: GET /v1/users/:userId/can-request preflight endpoint
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.2, 15.F4.1, 15.F4.2]
     tracking_issue: 217
     acceptance_criteria:

@@ -155,6 +155,8 @@ package-all:
 	$(MAKE) package FUNC=uploads
 	@echo "[package-all] Building notifications function ..."
 	$(MAKE) package FUNC=notifications
+	@echo "[package-all] Building can_request function ..."
+	$(MAKE) package FUNC=can_request
 	@echo "[package-all] Done — all artifacts in $(BUILD_DIR)/"
 
 # ---------------------------------------------------------------------------

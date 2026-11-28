@@ -1992,3 +1992,54 @@ resource "aws_iam_role_policy" "notifications_reader_dynamodb" {
   role   = aws_iam_role.notifications_reader.name
   policy = data.aws_iam_policy_document.notifications_reader_dynamodb.json
 }
+
+# ===========================================================================
+# Role: can_request_reader (story 15.F4.3)
+#
+# For the knotify-can-request Lambda that serves:
+#   GET /v1/users/{userId}/can-request
+#
+# Read-only preflight: runs five SELECT queries against Postgres
+# (blocks, users, friendships, friend_requests) using the app_user credential.
+# No DynamoDB, no S3, no CloudFront — Postgres read-only access only.
+#
+# INSIDE the VPC: placed in private subnets with the lambda security group
+# to reach the Postgres endpoint (Supabase pooler in dev, Aurora in prod).
+#
+# Least-privilege:
+#   secretsmanager:GetSecretValue  — app_user credential only (same wildcard
+#                                    as other Aurora-reading Lambdas)
+#   VPC execution policy           — ENI create/delete for VPC attachment
+# ===========================================================================
+
+resource "aws_iam_role" "can_request_reader" {
+  name               = "knotify-${var.environment}-can-request-reader"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+# VPC access — Lambda runs inside the VPC to reach the Postgres endpoint.
+resource "aws_iam_role_policy_attachment" "can_request_reader_vpc_access" {
+  role       = aws_iam_role.can_request_reader.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+# Allow reading the app_user credential so the Lambda can connect to Postgres.
+# Same wildcard pattern as all other Aurora/Supabase-reading Lambdas.
+data "aws_iam_policy_document" "can_request_reader_app_user_credential" {
+  statement {
+    sid    = "ReadAppUserCredential"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+    ]
+    resources = [
+      "${local.sm_arn_prefix}:secret:knotify-${var.environment}-app-user-credential-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "can_request_reader_app_user_credential" {
+  name   = "can-request-reader-app-user-credential"
+  role   = aws_iam_role.can_request_reader.name
+  policy = data.aws_iam_policy_document.can_request_reader_app_user_credential.json
+}

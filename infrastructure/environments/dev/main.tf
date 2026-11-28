@@ -1998,3 +1998,75 @@ module "photos_cloudfront" {
   female_bucket_arn    = module.s3.female_bucket_arn
   female_bucket_domain = module.s3.female_bucket_regional_domain_name
 }
+
+# ---------------------------------------------------------------------------
+# knotify-can-request Lambda — story 15.F4.3
+#
+#   GET /v1/users/{userId}/can-request
+#     Preflight check the frontend calls before sending a friend request.
+#     Runs the five-step check ladder (blocked, criteria_not_met,
+#     already_friends, request_pending, can_request: true).
+#
+# Auth: Cognito JWT authorizer (same as all other REST Lambdas).
+# DB: read-only Postgres queries via app_user credential (knotify_db layer).
+#
+# Uses the can_request_reader IAM role (story 15.F4.3: Secrets Manager
+# GetSecretValue on app_user credential only; VPC execution policy).
+#
+# Placed in the VPC (private subnets + lambda SG) to reach the Postgres
+# endpoint (Supabase pooler in dev).  Shed VPC cost when use_supabase=true
+# via local.db_vpc_config (null → no VPC attachment, public endpoint).
+# ---------------------------------------------------------------------------
+
+module "can_request" {
+  source = "../../modules/can_request"
+
+  function_name  = "knotify-can-request-${var.environment}"
+  filename       = "${path.module}/../../../build/can_request.zip"
+  role_arn       = module.iam_roles.role_arns["can_request_reader"]
+  db_secret_name = "knotify-${var.environment}-app-user-credential"
+
+  layers = [
+    module.observability_layer.layer_arn,
+    module.db_layer.layer_arn,
+  ]
+
+  # In VPC to reach the Postgres endpoint (Supabase pooler in dev).
+  # Shed VPC cost when use_supabase=true; local.db_vpc_config is null
+  # in that case and the Lambda connects via the public Supabase endpoint.
+  vpc_config = local.db_vpc_config
+}
+
+# ---------------------------------------------------------------------------
+# API Gateway wiring — story 15.F4.3
+#
+# One integration + one route + one Lambda permission.
+# Route uses JWT authorization (Cognito User Pool, same authorizer as all
+# other routes in the HTTP API).
+# ---------------------------------------------------------------------------
+
+resource "aws_apigatewayv2_integration" "can_request" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.can_request.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "get_can_request" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/users/{userId}/can-request"
+  target             = "integrations/${aws_apigatewayv2_integration.can_request.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# Lambda permission — scoped to the can-request route on this API.
+# source_arn uses api_execution_arn (execute-api ARN) per hotfix #86 lesson.
+resource "aws_lambda_permission" "can_request_api_gateway" {
+  statement_id  = "AllowCanRequestAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.can_request.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/users/*/can-request"
+}
