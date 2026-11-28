@@ -1771,9 +1771,11 @@ module "s3" {
   # the endpoint is required for it to reach S3.  With use_supabase=true the
   # Lambda runs outside the VPC and reaches S3 over the public internet —
   # the VPC endpoint is simply not needed.
-  vpc_id = try(one(module.networking[*].vpc_id), "")
-  private_route_table_ids = try(
-    one(module.networking[*].private_route_table_ids),
-    []
-  )
+  #
+  # Use ternary on use_supabase rather than try(one(...), "") because
+  # one([]) returns null (not an error), so try() does not substitute the
+  # fallback — the s3 module would receive null, which Terraform evaluates
+  # as not-equal-to-"" and instantiates the endpoint with vpc_id=null.
+  vpc_id                  = var.use_supabase ? "" : one(module.networking[*].vpc_id)
+  private_route_table_ids = var.use_supabase ? [] : one(module.networking[*].private_route_table_ids)
 }
