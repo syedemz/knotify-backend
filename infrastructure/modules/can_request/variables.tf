@@ -18,12 +18,6 @@ variable "db_secret_name" {
   type        = string
 }
 
-variable "edge_secret_name" {
-  description = "Name of the Secrets Manager secret containing the EDGE_SECRET value. Injected as EDGE_SECRET_NAME env var for the edge-secret middleware."
-  type        = string
-  default     = ""
-}
-
 variable "layers" {
   description = "List of Lambda layer ARNs to attach (knotify_obs + knotify_db layers required)."
   type        = list(string)
