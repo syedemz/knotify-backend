@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F4.3 done — new can_request Lambda at infrastructure/src/functions/can_request/handler.py; GET /v1/users/{userId}/can-request 5-step ladder (blocked, criteria_not_met, already_friends, request_pending, can_request:true); new Terraform module infrastructure/modules/can_request/ + can_request_reader IAM role; both dev+prod wired with JWT-authed API GW route; 19 unit tests pass; 6 integration tests skip-gated; build/can_request.zip built; terraform validate clean on both envs)
+last_updated: 2026-11-28 (15.F5.1 done — match Lambda extended with deck_filter_preferences JSONB load on each GET /v1/match/deck; tier-based soft sort: profession_match + N_other - N_matched formula embedded as SQL CASE expression in SELECT + ORDER BY; JOIN users uc when prefs non-empty for subsect/district/education_level/professional_category columns; 400 guard on professional_categories > 3; 33 new unit tests in test_deck_filter_tier_unit.py; 5 skip-gated integration tests in test_deck_filter_tier.py; existing deck/shuffle/handler/search unit tests updated for new fetchone side_effect sequence; 123 unit tests pass)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -319,7 +319,7 @@ stories:
   - id: 15.F5.1
     title: Deck Lambda filter application + profession-first tiered sort
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.2, 15.F1.3]
     tracking_issue: 218
     acceptance_criteria:

@@ -53,6 +53,7 @@ def _import_handler(mock_block_filter: str | None = None) -> ModuleType:
     Import the match handler module fresh for each test.
 
     Stubs out knotify_db and knotify_obs so no real DB or layers are needed.
+    Also stubs knotify_obs.reference_enums (added in story 15.F5.1).
     """
     bf_sql = mock_block_filter or "NOT EXISTS (SELECT 1 FROM blocks b WHERE ...)"
 
@@ -63,6 +64,15 @@ def _import_handler(mock_block_filter: str | None = None) -> ModuleType:
     mock_knotify_obs.block_filter.return_value = bf_sql
 
     mock_knotify_db = MagicMock()
+
+    mock_reference_enums = MagicMock()
+    mock_reference_enums.EDUCATION_LEVEL_ORDINALS = {
+        "Elementary School Level":        1,
+        "High School (10th)":             2,
+        "Higher Secondary School (12th)": 3,
+        "Graduate And Above":             4,
+        "Medical Doctor / PHD":           5,
+    }
 
     spec = importlib.util.spec_from_file_location(
         "match_handler_shuffle_" + str(id(object())),
@@ -75,6 +85,7 @@ def _import_handler(mock_block_filter: str | None = None) -> ModuleType:
         {
             "knotify_db": mock_knotify_db,
             "knotify_obs": mock_knotify_obs,
+            "knotify_obs.reference_enums": mock_reference_enums,
         },
     ):
         spec.loader.exec_module(mod)
@@ -120,12 +131,13 @@ def _make_event(
 
 def _make_mock_conn(rows: list[tuple], *, pool_size: int | None = None) -> MagicMock:
     """
-    Build a mock psycopg2 connection that returns two result sets:
-      1. The count query (pool_size rows) → returns [(pool_size,)]
-      2. The candidate fetch → returns rows
+    Build a mock psycopg2 connection that returns result sets in the order the
+    handler's rls_context block calls them (story 15.F5.1):
+      1. SELECT deck_filter_preferences → ('{}',)   (empty prefs — no tiering)
+      2. SELECT COUNT(*) → (pool_size,)
+      3. SELECT candidates → rows (via fetchall)
 
-    If pool_size is None, only one result set (the candidate rows) is returned
-    (simulates a handler that hasn't been updated yet).
+    pool_size: if None, defaults to len(rows).
     """
     mock_conn = MagicMock()
     mock_conn.closed = False
@@ -143,8 +155,14 @@ def _make_mock_conn(rows: list[tuple], *, pool_size: int | None = None) -> Magic
     mock_cur = MagicMock()
     mock_cur.description = description
     mock_cur.fetchall.return_value = rows
-    if pool_size is not None:
-        mock_cur.fetchone.return_value = (pool_size,)
+    effective_pool_size = pool_size if pool_size is not None else len(rows)
+    # fetchone side_effect order:
+    #   1st call: deck_filter_preferences → empty prefs
+    #   2nd call: COUNT(*) → pool_size
+    mock_cur.fetchone.side_effect = [
+        ("{}",),
+        (effective_pool_size,),
+    ]
 
     mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
     mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)

@@ -62,6 +62,7 @@ def _import_handler(mock_block_filter: str | None = None) -> ModuleType:
       - knotify_obs (init_logger, with_edge_secret pass-through,
                      require_profile_complete pass-through,
                      block_filter returning a mock SQL fragment)
+      - knotify_obs.reference_enums (added in story 15.F5.1)
     """
     bf_sql = mock_block_filter or "NOT EXISTS (SELECT 1 FROM blocks b WHERE ...)"
 
@@ -72,6 +73,15 @@ def _import_handler(mock_block_filter: str | None = None) -> ModuleType:
     mock_knotify_obs.block_filter.return_value = bf_sql
 
     mock_knotify_db = MagicMock()
+
+    mock_reference_enums = MagicMock()
+    mock_reference_enums.EDUCATION_LEVEL_ORDINALS = {
+        "Elementary School Level":        1,
+        "High School (10th)":             2,
+        "Higher Secondary School (12th)": 3,
+        "Graduate And Above":             4,
+        "Medical Doctor / PHD":           5,
+    }
 
     spec = importlib.util.spec_from_file_location(
         "match_handler_deck_" + str(id(object())),
@@ -84,6 +94,7 @@ def _import_handler(mock_block_filter: str | None = None) -> ModuleType:
         {
             "knotify_db": mock_knotify_db,
             "knotify_obs": mock_knotify_obs,
+            "knotify_obs.reference_enums": mock_reference_enums,
         },
     ):
         spec.loader.exec_module(mod)
@@ -414,6 +425,10 @@ def _make_mock_conn_for_deck(rows: list[tuple], *, pool_size: int | None = None)
     pool_size: if provided, the mock's fetchone() returns (pool_size,) for the
                COUNT query that precedes the page fetch (story 15.F1.3).
                Defaults to len(rows) when not specified.
+
+    Story 15.F5.1: fetchone is now called TWICE inside rls_context:
+      1st call: SELECT deck_filter_preferences → ('{}',)   (empty prefs)
+      2nd call: SELECT COUNT(*) → (pool_size,)
     """
     mock_conn = MagicMock()
     mock_conn.closed = False
@@ -432,7 +447,11 @@ def _make_mock_conn_for_deck(rows: list[tuple], *, pool_size: int | None = None)
     mock_cur.fetchall.return_value = rows
     mock_cur.description = description
     effective_pool_size = pool_size if pool_size is not None else len(rows)
-    mock_cur.fetchone.return_value = (effective_pool_size,)
+    # fetchone side_effect: 1st call returns empty prefs, 2nd returns pool size
+    mock_cur.fetchone.side_effect = [
+        ("{}",),
+        (effective_pool_size,),
+    ]
 
     mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
     mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)

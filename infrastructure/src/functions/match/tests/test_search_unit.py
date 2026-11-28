@@ -78,12 +78,22 @@ def _import_handler(mock_block_filter: str | None = None) -> ModuleType:
         "match_handler_" + str(id(object())),
         os.path.join(_HANDLER_DIR, "handler.py"),
     )
+    mock_reference_enums = MagicMock()
+    mock_reference_enums.EDUCATION_LEVEL_ORDINALS = {
+        "Elementary School Level":        1,
+        "High School (10th)":             2,
+        "Higher Secondary School (12th)": 3,
+        "Graduate And Above":             4,
+        "Medical Doctor / PHD":           5,
+    }
+
     mod = importlib.util.module_from_spec(spec)
     with patch.dict(
         "sys.modules",
         {
             "knotify_db": mock_knotify_db,
             "knotify_obs": mock_knotify_obs,
+            "knotify_obs.reference_enums": mock_reference_enums,
         },
     ):
         spec.loader.exec_module(mod)

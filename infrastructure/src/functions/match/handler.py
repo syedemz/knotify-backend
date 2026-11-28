@@ -36,10 +36,30 @@ Design notes:
     cursor advances to (hour_bucket + 1, 0) so the client receives an endless
     reshuffled pool. The endpoint returns [] only when the globally-eligible
     pool is literally zero.
+  - Deck filter + tiered sort (story 15.F5.1): the caller's
+    users.deck_filter_preferences JSONB is loaded at request time. Candidates
+    are ranked by a computed tier (lower = better). Tier is determined by:
+      - profession_match = True when candidate.professional_category is in
+        caller.professional_categories (or when caller has no profession filter)
+      - N_other = count of non-profession filters the caller has set
+      - N_matched = count of those N_other filters the candidate matches
+      - tier = (0 if profession_match else N_other + 1) + (N_other - N_matched)
+    Filters are SOFT — they never exclude; they only affect tier. The ORDER BY
+    becomes: tier ASC, md5(shuffle) ASC (within each tier, F1.3 shuffle holds).
+    When deck_filter_preferences is empty {}, tier=0 for every candidate and
+    the pure F1.3 shuffle remains unchanged.
+    The tier is computed as a SQL CASE expression in the SELECT; the FROM clause
+    gains a JOIN on users (aliased uc — "candidate users") to fetch subsect,
+    district, education_level, and professional_category, which are not in
+    deck_view. RLS allows the app_user role to read opposite-sex users rows,
+    which is exactly the deck_view population, so the JOIN is safe.
+    The professional_categories filter is capped at 3 entries; the handler
+    rejects the request with 400 invalid_filter if the stored JSONB has more.
 
 Dependencies (Lambda layers):
   - knotify_obs: init_logger, with_edge_secret, require_profile_complete,
                  block_filter
+  - knotify_obs.reference_enums: EDUCATION_LEVEL_ORDINALS
   - knotify_db:  get_connection, rls_context
 """
 
@@ -54,6 +74,7 @@ from typing import Any
 
 import knotify_db
 from knotify_obs import block_filter, init_logger, require_profile_complete, with_edge_secret
+from knotify_obs.reference_enums import EDUCATION_LEVEL_ORDINALS
 
 # ---------------------------------------------------------------------------
 # Module-level singletons (cold-start optimization)
@@ -108,7 +129,13 @@ _SEARCH_RESULT_COLS = (
 # marital_status / marriage_time were added to deck_view in migration 0020
 # and are shipped to the UI so each card can show marital status + the
 # user's marriage timeline chip.
-_DECK_RESULT_COLS = (
+#
+# When filter_prefs are present (story 15.F5.1), _build_deck_sql appends a
+# computed 'tier' column to the SELECT list via a CASE expression that joins
+# users (alias uc — "candidate users") for subsect/district/education_level/
+# professional_category.  The base column list below is used without 'tier'
+# on the pure-shuffle path.
+_DECK_RESULT_COLS_BASE = (
     "dv.user_id, dv.username, dv.age, dv.religion, "
     "dv.current_residence_country, dv.resident_country_code, "
     "dv.current_residence_city, dv.job_title, "
@@ -117,6 +144,9 @@ _DECK_RESULT_COLS = (
     "dv.first_name, dv.last_name, dv.profile_complete_verified, "
     "dv.marital_status, dv.marriage_time"
 )
+
+# Backward-compatible alias: existing tests reference _DECK_RESULT_COLS
+_DECK_RESULT_COLS = _DECK_RESULT_COLS_BASE
 
 # Number of candidates per deck page.
 _DECK_PAGE_SIZE = 20
@@ -277,6 +307,299 @@ def _is_empty_vector(vec: list[float] | None) -> bool:
     return all(v == 0.0 for v in vec)
 
 
+# ---------------------------------------------------------------------------
+# Deck filter preferences helpers (story 15.F5.1)
+# ---------------------------------------------------------------------------
+
+
+def _validate_deck_filter_preferences(prefs: dict) -> dict | None:
+    """
+    Validate the caller's deck_filter_preferences JSONB for the deck endpoint.
+
+    Currently enforces one rule: professional_categories may have at most 3
+    entries.  Additional per-field enum validation lives in F5.2's PATCH
+    endpoint (write path); on the deck read path we only enforce the size cap
+    because malformed values stored from outside the PATCH endpoint (e.g. a
+    DB seed) must not crash the deck — they simply contribute no match.
+
+    Args:
+        prefs: Parsed dict from users.deck_filter_preferences.
+
+    Returns:
+        None when the prefs are valid.
+        {"code": "invalid_filter", "field": "professional_categories"} when the
+        professional_categories list exceeds 3 entries.
+    """
+    prof_cats = prefs.get("professional_categories")
+    if isinstance(prof_cats, list) and len(prof_cats) > 3:
+        return {"code": "invalid_filter", "field": "professional_categories"}
+    return None
+
+
+def _compute_tier(*, candidate: dict, prefs: dict) -> int:
+    """
+    Compute the soft-filter tier for a single candidate given the caller's
+    deck_filter_preferences.
+
+    Lower tier = better rank. Within each tier, the F1.3 md5 shuffle orders
+    candidates.
+
+    Tier formula:
+        profession_match = True when caller has no professional_categories
+                           filter, OR candidate.professional_category is in
+                           caller.professional_categories.
+        N_other = count of non-profession filters the caller has set:
+                  age (age_min/age_max), religions, sects (non-empty only),
+                  countries, districts, min_education_level, marital_statuses.
+        N_matched = count of those N_other filters the candidate satisfies.
+        tier = (0 if profession_match else N_other + 1) + (N_other - N_matched)
+
+    All filters are SOFT — they never exclude; they only affect tier.
+
+    Args:
+        candidate: Dict with the candidate's profile fields.  Keys that may be
+                   present: professional_category, age, religion, subsect,
+                   resident_country_code, district, education_level,
+                   marital_status.  Missing keys are treated as "no match".
+        prefs:     The caller's deck_filter_preferences dict.  Empty dict {}
+                   yields tier=0 for every candidate (pure shuffle).
+
+    Returns:
+        Integer tier (>= 0).  Lower is better.
+    """
+    if not prefs:
+        return 0
+
+    # --- profession match ---
+    prof_cats: list[str] = prefs.get("professional_categories") or []
+    if prof_cats:
+        cand_prof = candidate.get("professional_category") or ""
+        profession_match = cand_prof in prof_cats
+    else:
+        profession_match = True
+
+    # --- N_other: active non-profession filters ---
+    n_other = 0
+    n_matched = 0
+
+    # age filter: age_min and age_max together count as one filter
+    age_min = prefs.get("age_min")
+    age_max = prefs.get("age_max")
+    if age_min is not None and age_max is not None:
+        n_other += 1
+        cand_age = candidate.get("age")
+        if cand_age is not None and age_min <= cand_age <= age_max:
+            n_matched += 1
+
+    # religions filter
+    religions: list[str] = prefs.get("religions") or []
+    if religions:
+        n_other += 1
+        if (candidate.get("religion") or "") in religions:
+            n_matched += 1
+
+    # sects filter: only counted when non-empty
+    sects: list[str] = prefs.get("sects") or []
+    if sects:
+        n_other += 1
+        if (candidate.get("subsect") or "") in sects:
+            n_matched += 1
+
+    # countries filter
+    countries: list[str] = prefs.get("countries") or []
+    if countries:
+        n_other += 1
+        if (candidate.get("resident_country_code") or "") in countries:
+            n_matched += 1
+
+    # districts filter
+    districts: list[str] = prefs.get("districts") or []
+    if districts:
+        n_other += 1
+        if (candidate.get("district") or "") in districts:
+            n_matched += 1
+
+    # min_education_level filter
+    min_edu: str | None = prefs.get("min_education_level")
+    if min_edu:
+        n_other += 1
+        cand_edu = candidate.get("education_level") or ""
+        cand_ord = EDUCATION_LEVEL_ORDINALS.get(cand_edu, 0)
+        min_ord = EDUCATION_LEVEL_ORDINALS.get(min_edu, 0)
+        if cand_ord >= min_ord > 0:
+            n_matched += 1
+
+    # marital_statuses filter
+    marital_statuses: list[str] = prefs.get("marital_statuses") or []
+    if marital_statuses:
+        n_other += 1
+        if (candidate.get("marital_status") or "") in marital_statuses:
+            n_matched += 1
+
+    profession_penalty = 0 if profession_match else (n_other + 1)
+    return profession_penalty + (n_other - n_matched)
+
+
+def _build_tier_sql_expression(prefs: dict) -> str:
+    """
+    Build a SQL CASE expression that computes the tier for each candidate row.
+
+    The expression is embedded in the SELECT list as '... AS tier'.  It reads
+    from the users table aliased as uc (joined in _build_deck_sql when
+    filter_prefs is present) for the extra columns not in deck_view
+    (uc.subsect, uc.district, uc.education_level, uc.professional_category).
+
+    For columns that ARE in deck_view (dv.age, dv.religion, dv.marital_status,
+    dv.resident_country_code) we read from dv to avoid the join overhead on
+    those fields.
+
+    Args:
+        prefs: The caller's deck_filter_preferences dict.  Assumed non-empty
+               (caller guards this).
+
+    Returns:
+        A SQL expression string (without 'AS tier') suitable for embedding in
+        a SELECT list.
+
+    SQL representation of the tier formula:
+        tier = profession_penalty + other_penalty
+
+    profession_penalty:
+        0 when no professional_categories filter is set, or candidate matches.
+        (N_other + 1) when candidate does NOT match.
+
+    other_penalty: (N_other - N_matched), computed by counting each unmatched
+        non-profession filter as +1 via CASE WHEN ... THEN 0 ELSE 1 END.
+
+    Because SQL cannot reference a computed aggregate in an expression easily,
+    we build the expression by summing individual (0 or 1) mismatch indicators:
+        tier = profession_penalty + SUM(mismatch_i for each active filter i)
+
+    profession_penalty = 0 or (N_other + 1):
+        CASE WHEN <profession_matches> THEN 0 ELSE N_other+1 END
+    mismatch_i = CASE WHEN <filter_i_matches> THEN 0 ELSE 1 END
+    """
+    # Count active non-profession filters to compute N_other at SQL build time
+    n_other = 0
+
+    age_min = prefs.get("age_min")
+    age_max = prefs.get("age_max")
+    if age_min is not None and age_max is not None:
+        n_other += 1
+
+    religions: list[str] = prefs.get("religions") or []
+    if religions:
+        n_other += 1
+
+    sects: list[str] = prefs.get("sects") or []
+    if sects:
+        n_other += 1
+
+    countries: list[str] = prefs.get("countries") or []
+    if countries:
+        n_other += 1
+
+    districts: list[str] = prefs.get("districts") or []
+    if districts:
+        n_other += 1
+
+    min_edu: str | None = prefs.get("min_education_level")
+    if min_edu:
+        n_other += 1
+
+    marital_statuses: list[str] = prefs.get("marital_statuses") or []
+    if marital_statuses:
+        n_other += 1
+
+    # Individual CASE expressions — each returns 0 (match) or 1 (mismatch)
+    mismatch_parts: list[str] = []
+
+    # profession penalty: profession_match determines whether we add N_other+1
+    prof_cats: list[str] = prefs.get("professional_categories") or []
+    if prof_cats:
+        # Build a SQL IN list from prof_cats literals (safe — values come from
+        # the DB's own JSONB, not from HTTP input; _validate_deck_filter_preferences
+        # has already capped at 3 entries before we reach this function)
+        escaped = [v.replace("'", "''") for v in prof_cats]
+        in_list = ", ".join(f"'{v}'" for v in escaped)
+        prof_case = (
+            f"CASE WHEN COALESCE(uc.professional_category, '') IN ({in_list}) "
+            f"THEN 0 ELSE {n_other + 1} END"
+        )
+    else:
+        prof_case = "0"
+
+    # age mismatch: 0 if in range, 1 if out of range
+    if age_min is not None and age_max is not None:
+        mismatch_parts.append(
+            f"CASE WHEN dv.age >= {int(age_min)} AND dv.age <= {int(age_max)} "
+            f"THEN 0 ELSE 1 END"
+        )
+
+    # religions mismatch
+    if religions:
+        escaped = [v.replace("'", "''") for v in religions]
+        in_list = ", ".join(f"'{v}'" for v in escaped)
+        mismatch_parts.append(
+            f"CASE WHEN COALESCE(dv.religion, '') IN ({in_list}) THEN 0 ELSE 1 END"
+        )
+
+    # sects mismatch (non-empty sects only)
+    if sects:
+        escaped = [v.replace("'", "''") for v in sects]
+        in_list = ", ".join(f"'{v}'" for v in escaped)
+        mismatch_parts.append(
+            f"CASE WHEN COALESCE(uc.subsect, '') IN ({in_list}) THEN 0 ELSE 1 END"
+        )
+
+    # countries mismatch
+    if countries:
+        escaped = [v.replace("'", "''") for v in countries]
+        in_list = ", ".join(f"'{v}'" for v in escaped)
+        mismatch_parts.append(
+            f"CASE WHEN COALESCE(dv.resident_country_code, '') IN ({in_list}) "
+            f"THEN 0 ELSE 1 END"
+        )
+
+    # districts mismatch
+    if districts:
+        escaped = [v.replace("'", "''") for v in districts]
+        in_list = ", ".join(f"'{v}'" for v in escaped)
+        mismatch_parts.append(
+            f"CASE WHEN COALESCE(uc.district, '') IN ({in_list}) THEN 0 ELSE 1 END"
+        )
+
+    # min_education_level mismatch — ordinal comparison via CASE chain
+    if min_edu:
+        min_ord = EDUCATION_LEVEL_ORDINALS.get(min_edu, 0)
+        # Map each education level to its ordinal via nested CASE
+        edu_ordinal_sql = " ".join(
+            f"WHEN COALESCE(uc.education_level,'') = '{level.replace(chr(39), chr(39)*2)}' THEN {ord_}"
+            for level, ord_ in EDUCATION_LEVEL_ORDINALS.items()
+        )
+        mismatch_parts.append(
+            f"CASE WHEN (CASE {edu_ordinal_sql} ELSE 0 END) >= {min_ord} "
+            f"THEN 0 ELSE 1 END"
+        )
+
+    # marital_statuses mismatch
+    if marital_statuses:
+        escaped = [v.replace("'", "''") for v in marital_statuses]
+        in_list = ", ".join(f"'{v}'" for v in escaped)
+        mismatch_parts.append(
+            f"CASE WHEN COALESCE(dv.marital_status, '') IN ({in_list}) "
+            f"THEN 0 ELSE 1 END"
+        )
+
+    # Assemble: tier = profession_penalty + sum_of_mismatches
+    if mismatch_parts:
+        mismatch_sum = " + ".join(mismatch_parts)
+        return f"({prof_case} + {mismatch_sum})"
+    else:
+        # Only profession filter active — tier is just the profession penalty
+        return prof_case
+
+
 def _build_search_sql(
     *,
     user_id: str,
@@ -402,6 +725,7 @@ def _build_deck_sql(
     hour_bucket: int,
     offset: int,
     filters: dict | None = None,
+    filter_prefs: dict | None = None,
 ) -> tuple[str, tuple]:
     """
     Build the parameterised SQL SELECT for GET /v1/match/deck.
@@ -428,6 +752,21 @@ def _build_deck_sql(
         continuously) so the pool is stable across pages within one refresh
         cycle. If the view is refreshed mid-session the worst case is a slight
         duplicate or skip on the next page; this is acceptable for a swipe deck.
+
+    SQL design additions (story 15.F5.1 — tiered sort):
+      - When filter_prefs is non-empty, the FROM clause gains a JOIN on the
+        users table (aliased uc — "candidate users") to fetch the extra columns
+        not in deck_view: subsect, district, education_level, professional_category.
+        The join is INNER so it also acts as a safety net: orphaned deck_view
+        rows with no corresponding users entry are excluded.
+      - A computed 'tier' column is added to the SELECT list via a CASE
+        expression built by _build_tier_sql_expression(). The expression embeds
+        literal filter values as SQL string constants (safe: values come from
+        the DB's own JSONB, not from HTTP input, and are further validated by
+        _validate_deck_filter_preferences).
+      - ORDER BY becomes: tier ASC, md5(...) ASC.
+      - When filter_prefs is None or {}, the pure-shuffle path is taken and
+        no tier column is emitted.
 
     Parameter order in the returned tuple:
       1. user_id  (ORDER BY md5 — first concat operand)
@@ -474,11 +813,27 @@ def _build_deck_sql(
 
     where_sql = "\n  AND ".join(where_clauses)
 
+    # Determine whether we need the tiered-sort path (story 15.F5.1)
+    use_tier = bool(filter_prefs)
+
+    if use_tier:
+        tier_expr = _build_tier_sql_expression(filter_prefs)
+        select_cols = f"{_DECK_RESULT_COLS_BASE}, {tier_expr} AS tier"
+        from_clause = "deck_view dv JOIN users uc ON uc.user_id = dv.user_id"
+        order_clause = (
+            f"ORDER BY {tier_expr} ASC, "
+            f"md5(%s::text || dv.user_id::text || %s::text) ASC "
+        )
+    else:
+        select_cols = _DECK_RESULT_COLS_BASE
+        from_clause = "deck_view dv"
+        order_clause = "ORDER BY md5(%s::text || dv.user_id::text || %s::text) "
+
     sql = (
-        f"SELECT {_DECK_RESULT_COLS} "
-        f"FROM deck_view dv "
+        f"SELECT {select_cols} "
+        f"FROM {from_clause} "
         f"WHERE {where_sql} "
-        f"ORDER BY md5(%s::text || dv.user_id::text || %s::text) "
+        f"{order_clause}"
         f"LIMIT {_DECK_PAGE_SIZE} OFFSET %s"
     )
 
@@ -662,6 +1017,14 @@ def _handle_get_match_deck(event: dict, user_id: str, user_sex: str) -> dict:
       - Returns [] ONLY when pool_size is literally zero (no eligible
         opposite-sex verified candidates).
 
+    Tiered sort (story 15.F5.1):
+      - The caller's users.deck_filter_preferences JSONB is loaded from the DB
+        at request time (inside the rls_context transaction).
+      - Filters are SOFT: they affect ORDER BY tier, not the WHERE clause.
+      - professional_categories capped at 3; returns 400 if stored JSONB has
+        more (defensive — the PATCH endpoint enforces this, but we guard here
+        too so a manually inserted or migrated row cannot crash the deck).
+
     Steps:
       1. Parse optional query parameters (cursor, filters).
       2. Validate filters if present.
@@ -670,7 +1033,12 @@ def _handle_get_match_deck(event: dict, user_id: str, user_sex: str) -> dict:
          When the decoded offset >= pool_size from the previous call, advance
          to (hour_bucket + 1, 0).
       4. Open DB connection (cached across warm invocations).
-      5. Inside rls_context: a) run COUNT to get pool_size; b) fetch the page.
+      5. Inside rls_context:
+           5a. Load caller's deck_filter_preferences from users.
+           5b. Validate deck_filter_preferences (400 on >3 professional_categories).
+           5c. Run COUNT to get pool_size.
+           5d. Advance hour_bucket if incoming offset signals exhaustion.
+           5e. Fetch the page (with tier ORDER BY when filter_prefs non-empty).
       6. Build next_cursor using the new offset; advance hour_bucket if needed.
 
     Response shape:
@@ -719,37 +1087,63 @@ def _handle_get_match_deck(event: dict, user_id: str, user_sex: str) -> dict:
     # -- Step 4: get DB connection --
     conn = _get_conn()
 
-    # -- Step 5: run inside RLS context — COUNT then fetch --
-    count_sql, count_params = _build_deck_count_sql(user_id=user_id, filters=filters)
-    sql, params = _build_deck_sql(
-        user_id=user_id,
-        user_sex=user_sex,
-        hour_bucket=hour_bucket,
-        offset=offset,
-        filters=filters,
-    )
-
+    # -- Step 5: run inside RLS context —
+    #    5a load filter_prefs, 5b validate, 5c COUNT, 5d advance cursor, 5e fetch
     try:
         with knotify_db.rls_context(conn, user_id, user_sex):
-            # 5a: pool size (drives cursor-advance decision)
+
+            # 5a: load the caller's deck_filter_preferences
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT deck_filter_preferences FROM users "
+                    "WHERE user_id = %s::uuid",
+                    (user_id,),
+                )
+                prefs_row = cur.fetchone()
+
+            raw_prefs = prefs_row[0] if prefs_row else None
+            # deck_filter_preferences is JSONB NOT NULL DEFAULT '{}'; psycopg2
+            # returns it as a Python dict (psycopg2 auto-deserializes JSONB).
+            # If for any reason it comes back as a string (e.g. test double),
+            # parse it.
+            if isinstance(raw_prefs, str):
+                try:
+                    filter_prefs: dict = json.loads(raw_prefs)
+                except (json.JSONDecodeError, TypeError):
+                    filter_prefs = {}
+            elif isinstance(raw_prefs, dict):
+                filter_prefs = raw_prefs
+            else:
+                filter_prefs = {}
+
+            # 5b: validate deck_filter_preferences
+            prefs_error = _validate_deck_filter_preferences(filter_prefs)
+            if prefs_error:
+                return _json_response(400, prefs_error)
+
+            # 5c: pool size (drives cursor-advance decision)
+            count_sql, count_params = _build_deck_count_sql(
+                user_id=user_id, filters=filters
+            )
             with conn.cursor() as cur:
                 cur.execute(count_sql, count_params)
                 pool_size: int = cur.fetchone()[0]
 
-            # 5b: advance hour_bucket if the incoming offset signals exhaustion
+            # 5d: advance hour_bucket if the incoming offset signals exhaustion
             if offset >= pool_size and pool_size > 0:
                 hour_bucket += 1
                 offset = 0
-                # Rebuild the page SQL with the advanced hour_bucket
-                sql, params = _build_deck_sql(
-                    user_id=user_id,
-                    user_sex=user_sex,
-                    hour_bucket=hour_bucket,
-                    offset=offset,
-                    filters=filters,
-                )
 
-            # 5c: fetch the page
+            # 5e: fetch the page — tier-ordered when filter_prefs is non-empty
+            sql, params = _build_deck_sql(
+                user_id=user_id,
+                user_sex=user_sex,
+                hour_bucket=hour_bucket,
+                offset=offset,
+                filters=filters,
+                filter_prefs=filter_prefs if filter_prefs else None,
+            )
+
             with conn.cursor() as cur:
                 cur.execute(sql, params)
                 rows = cur.fetchall()
@@ -763,6 +1157,11 @@ def _handle_get_match_deck(event: dict, user_id: str, user_sex: str) -> dict:
 
     # -- Step 6: build next_cursor --
     results = [_row_to_dict(row, description) for row in rows]
+
+    # Strip the internal 'tier' column from the response payload — it is a
+    # server-side ranking aid, not a public field.
+    for result in results:
+        result.pop("tier", None)
 
     if pool_size == 0:
         # Globally zero eligible pool — return [] with no cursor.
@@ -786,6 +1185,7 @@ def _handle_get_match_deck(event: dict, user_id: str, user_sex: str) -> dict:
             "hour_bucket": hour_bucket,
             "offset": offset,
             "has_filters": filters is not None,
+            "has_filter_prefs": bool(filter_prefs),
         },
     )
 
