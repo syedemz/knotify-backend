@@ -821,8 +821,10 @@ def _handle_post_friend_requests(event: dict, user_id: str, user_sex: str) -> di
         with knotify_db.rls_context(conn, requester_id, user_sex):
             # (1) Block check — first so a blocker's state is not leaked by a
             #     different error code appearing earlier.
+            #     Story 15.F4.2: returns 403 with opaque body {code,message} so
+            #     neither direction of the block is revealed to the caller.
             if is_blocked(conn, requester_id, target_user_id):
-                return _json_response(409, {"error": "blocked"})
+                return _json_response(403, {"code": "blocked", "message": ""})
 
             # (2) Already-friends check — second so "already friends" takes
             #     precedence over "you already requested" when both are true

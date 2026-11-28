@@ -534,10 +534,14 @@ class TestPostFriendRequests:
 
         assert response["statusCode"] == 400
 
-    def test_given_blocked_pair_when_post_then_returns_409_blocked(self):
+    def test_given_blocked_pair_when_post_then_returns_403_code_blocked(self):
         """
         When is_blocked() returns True, POST /v1/friend-requests must return
-        HTTP 409 with {"error": "blocked"} and NOT insert any row.
+        HTTP 403 with {"code": "blocked", "message": ""} and NOT insert any row.
+
+        Story 15.F4.2: status changed from 409 to 403; body shape changed from
+        {"error": "blocked"} to {"code": "blocked", "message": ""} so the
+        caller cannot infer which direction caused the block (opaque body).
         """
         mod = _import_handler()
         conn, cur = _make_conn()
@@ -555,9 +559,10 @@ class TestPostFriendRequests:
         ):
             response = mod.handler(event, None)
 
-        assert response["statusCode"] == 409
+        assert response["statusCode"] == 403
         body = json.loads(response["body"])
-        assert body["error"] == "blocked"
+        assert body["code"] == "blocked"
+        assert body["message"] == ""
 
     def test_given_blocked_pair_when_post_then_no_insert_executed(self):
         """

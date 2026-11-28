@@ -375,7 +375,7 @@ def test_given_two_users_when_a_sends_request_and_b_accepts_then_friendship_esta
 
 
 @pytest.mark.parametrize("completed_profile_user", ["Male"], indirect=True)
-def test_given_block_when_post_friend_request_returns_409_and_stale_accept_returns_404(
+def test_given_block_when_post_friend_request_returns_403_and_stale_accept_returns_404(
     completed_profile_user,
 ):
     """
@@ -386,7 +386,7 @@ def test_given_block_when_post_friend_request_returns_409_and_stale_accept_retur
       2. Seed a friendship directly via master Aurora INSERT (so the blocks Lambda
          will accept the POST /v1/blocks — it requires an existing friendship).
       3. A POST /v1/blocks {userId: B} → assert HTTP 200.
-      4. A POST /v1/friend-requests {toUserId: B} → assert HTTP 409 {"error":"blocked"}.
+      4. A POST /v1/friend-requests {toUserId: B} → assert HTTP 403 {"code":"blocked","message":""}.
 
     Scenario 2 (D blocks C after C's request — stale accept returns 404):
       5. Mint C=Male, D=Female.
@@ -460,11 +460,15 @@ def test_given_block_when_post_friend_request_returns_409_and_stale_accept_retur
             json={"toUserId": b_id},
             headers=_authed_headers(user_a["access_token"], edge_secret),
         )
-        assert fr_resp.status_code == 409, (
-            f"Expected HTTP 409 (blocked), got {fr_resp.status_code}: {fr_resp.text!r}"
+        assert fr_resp.status_code == 403, (
+            f"Expected HTTP 403 (blocked), got {fr_resp.status_code}: {fr_resp.text!r}"
         )
-        assert fr_resp.json().get("error") == "blocked", (
-            f"Expected error='blocked', got {fr_resp.json()!r}"
+        resp_body = fr_resp.json()
+        assert resp_body.get("code") == "blocked", (
+            f"Expected code='blocked', got {resp_body!r}"
+        )
+        assert resp_body.get("message") == "", (
+            f"Expected message='' (opaque body), got {resp_body!r}"
         )
 
         # ----------------------------------------------------------------

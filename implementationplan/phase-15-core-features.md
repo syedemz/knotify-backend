@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F4.1 done — audit confirmed blocks handler already cascades friendship/friend_requests/room-deactivation; two gaps filled: listMyRooms now filters status=deactivated rooms; messagesByChatRoom now returns RoomDeactivated on deactivated rooms; test_blocks.py wrong column names (requester_id→from_user_id, receiver_id→to_user_id) fixed; 6 new unit tests in test_f4_1_block_cascade.py + 2 new integration tests IT-F4.1-1/IT-F4.1-2 in test_blocks_chat_integration.py)
+last_updated: 2026-11-28 (15.F4.2 done — POST /v1/friend-requests now returns 403 {"code":"blocked","message":""} when is_blocked() detects block in either direction; changed from old 409 {"error":"blocked"}; 5 new unit tests in test_f4_2_block_gate.py; existing test_handler_unit.py blocked test updated to new 403 shape; 3 integration tests in test_f4_2_block_gate_integration.py skip-gated; test_friends.py AC-BLOCK assertion updated to 403)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -282,7 +282,7 @@ stories:
   - id: 15.F4.2
     title: POST /v1/friend-requests rejects when either user is blocked
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F4.1]
     tracking_issue: 216
     acceptance_criteria:
