@@ -212,7 +212,13 @@ def _complete_profile_tuple_and_description(user_id: str = "user-sub-1234", sex:
 # ---------------------------------------------------------------------------
 
 class TestCheckImmutableFields:
-    """Tests for _check_immutable_fields(patch_data, current_row)."""
+    """
+    Tests for _check_immutable_fields(patch_data, current_row).
+
+    Story 15.F7.1: Return type changed from list[str] to str | None — the
+    function now returns the FIRST violating field name, or None for no violation.
+    Tests updated accordingly.
+    """
 
     def test_given_null_db_value_when_setting_first_time_then_no_violation(self):
         mod = _import_handler()
@@ -232,8 +238,8 @@ class TestCheckImmutableFields:
             "religion": "Islam",
             "subsect": "Sunni",
         }
-        violations = mod._check_immutable_fields(patch_data, current_row)
-        assert violations == [], f"Expected no violations but got {violations}"
+        violation = mod._check_immutable_fields(patch_data, current_row)
+        assert violation is None, f"Expected no violation but got '{violation}'"
 
     def test_given_set_db_value_when_changing_then_violation_reported(self):
         mod = _import_handler()
@@ -249,8 +255,12 @@ class TestCheckImmutableFields:
             "first_name": "Alicia",   # different — violation
             "sex": "Male",            # different — violation
         }
-        violations = mod._check_immutable_fields(patch_data, current_row)
-        assert set(violations) == {"first_name", "sex"}
+        # Returns the FIRST violation found (not necessarily deterministic
+        # for two violations; must be one of the two violated fields).
+        violation = mod._check_immutable_fields(patch_data, current_row)
+        assert violation in {"first_name", "sex"}, (
+            f"Expected 'first_name' or 'sex' (first violation), got '{violation}'"
+        )
 
     def test_given_set_db_value_when_resending_exact_same_value_then_no_violation(self):
         mod = _import_handler()
@@ -267,10 +277,10 @@ class TestCheckImmutableFields:
             "last_name": "Smith",
             "sex": "Female",
         }
-        violations = mod._check_immutable_fields(patch_data, current_row)
-        assert violations == [], f"Expected no violations but got {violations}"
+        violation = mod._check_immutable_fields(patch_data, current_row)
+        assert violation is None, f"Expected no violation but got '{violation}'"
 
-    def test_given_mix_of_same_and_changed_when_patch_then_only_changed_reported(self):
+    def test_given_mix_of_same_and_changed_when_patch_then_changed_field_returned(self):
         mod = _import_handler()
         current_row = {
             "first_name": "Alice",
@@ -284,8 +294,10 @@ class TestCheckImmutableFields:
             "first_name": "Alice",   # same — no violation
             "sex": "Male",           # changed — violation
         }
-        violations = mod._check_immutable_fields(patch_data, current_row)
-        assert violations == ["sex"]
+        violation = mod._check_immutable_fields(patch_data, current_row)
+        assert violation == "sex", (
+            f"Expected 'sex' (the changed field), got '{violation}'"
+        )
 
     def test_given_patch_with_only_mutable_fields_then_no_violation(self):
         mod = _import_handler()
@@ -299,10 +311,10 @@ class TestCheckImmutableFields:
         }
         patch_data = {
             "job_title": "Engineer",
-            "username": "alice_dev",
+            "marital_status": "Single",
         }
-        violations = mod._check_immutable_fields(patch_data, current_row)
-        assert violations == []
+        violation = mod._check_immutable_fields(patch_data, current_row)
+        assert violation is None, f"Expected no violation but got '{violation}'"
 
 
 # ---------------------------------------------------------------------------
@@ -441,8 +453,9 @@ class TestPatchProfileMeImmutableField400:
 
         assert response["statusCode"] == 400
         body = json.loads(response["body"])
-        assert body["error"] == "immutable_field"
-        assert "sex" in body["fields"]
+        # Story 15.F7.1: response format changed from {"error", "fields"} to {"code", "field"}.
+        assert body["code"] == "immutable_field"
+        assert body["field"] == "sex"
 
         update_dml_calls = [
             call for call in fake_cur.execute.call_args_list

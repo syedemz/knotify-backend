@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F5.3 done — POST /v1/friend-requests defense-in-depth: _SELECT_CRITERIA_SQL fetches recipient's inbound_profession_filter_enabled/values + sender's professional_category in one round-trip; _criteria_not_met() pure helper (filter_enabled + sender not in filter_values); check inserted between block gate (1) and already_friends (2) in _handle_post_friend_requests; 7 new unit tests in test_f5_3_criteria_gate.py all pass; side_effect lists in test_handler_unit.py + test_f4_2_block_gate.py + test_notifications_payload_contract.py updated for new 5-call fetchone sequence; 76 passed + 4 skipped; 4 skip-gated integration tests in test_f5_3_criteria_integration.py; terraform fmt clean)
+last_updated: 2026-11-28 (15.F7.1 done — PATCH /v1/profile/me immutable-field enforcement: IMMUTABLE_PROFILE_FIELDS frozenset (20 fields) added as module-level public constant; _check_immutable_fields return type changed from list[str] to str|None (first violation); error response changed from {error,fields} to {code,field} singular; _MUTABLE_FIELDS pruned to remove 7 newly-immutable fields (fathers_name, mothers_name, college_name, higher_secondary, high_school, higher_secondary_passing_year, high_school_passing_year, username); 60 new unit tests in test_f7_1_immutable_fields.py + 10 skip-gated integration tests in test_profile_immutable_fields.py; 137 total profile unit tests pass; terraform fmt clean)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -409,7 +409,7 @@ stories:
   - id: 15.F7.1
     title: PATCH /v1/profile/me — immutable-field enforcement
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: []
     tracking_issue: 221
     acceptance_criteria:

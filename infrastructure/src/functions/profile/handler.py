@@ -98,8 +98,37 @@ def _get_conn():
 # Constants
 # ---------------------------------------------------------------------------
 
-# Immutable-after-set fields per architecture §5.7
-_IMMUTABLE_FIELDS = frozenset({"first_name", "last_name", "sex", "birthday", "religion", "subsect"})
+# Canonical set of fields that can NEVER be changed once set.
+# Story 15.F7.1: expanded from the original 6-field internal set to the full
+# 20-field public constant.  Any PATCH body key in this set whose value
+# differs from the current DB value returns 400 { code: 'immutable_field', field: '<name>' }.
+# Echoing the same value is silently accepted (idempotent PATCH echo).
+IMMUTABLE_PROFILE_FIELDS = frozenset({
+    "user_id",
+    "email",
+    "username",
+    "first_name",
+    "last_name",
+    "sex",
+    "birthday",
+    "religion",
+    "subsect",
+    "fathers_name",
+    "mothers_name",
+    "college_name",
+    "higher_secondary",
+    "high_school",
+    "higher_secondary_passing_year",
+    "high_school_passing_year",
+    "profile_complete_verified",
+    "created_at",
+    "updated_at",
+    "deleted_at",
+    "age",
+})
+
+# Internal alias kept for backward-compat with any callers that use _IMMUTABLE_FIELDS.
+_IMMUTABLE_FIELDS = IMMUTABLE_PROFILE_FIELDS
 
 # Fields required for profile_complete_verified = true (story 7.0b — widened to 34).
 # Must match the CHECK constraint in migration 0012 exactly (flat IS NOT NULL, no
@@ -149,14 +178,15 @@ _REQUIRED_FOR_COMPLETION = frozenset({
     "relation",
 })
 
-# Mutable fields accepted by PATCH (excludes identity, system, immutable, and
-# read-only computed columns like age)
+# Mutable fields accepted by PATCH (excludes identity, system, and all
+# IMMUTABLE_PROFILE_FIELDS — particularly the fields expanded in story 15.F7.1:
+# fathers_name, mothers_name, college_name, higher_secondary, high_school,
+# higher_secondary_passing_year, high_school_passing_year, username, age).
+# Read-only computed columns (age) are also excluded here.
 _MUTABLE_FIELDS = frozenset({
-    "username",
     "phone_number",
     "chosen_profile_avatar",
     "photo_url",
-    "college_name",
     "current_residence_city",
     "current_residence_country",
     "resident_country_code",
@@ -167,20 +197,14 @@ _MUTABLE_FIELDS = frozenset({
     "family_residence_address",
     "father_retired",
     "fathers_job",
-    "fathers_name",
     "graduation_year",
     "has_children",
-    "higher_secondary",
-    "higher_secondary_passing_year",
     "highest_degree",
-    "high_school",
-    "high_school_passing_year",
     "job_title",
     "marital_status",
     "marriage_time",
     "mother_retired",
     "mothers_job",
-    "mothers_name",
     "move_abroad",
     "office_address",
     "partners_religious_level",
@@ -191,8 +215,12 @@ _MUTABLE_FIELDS = frozenset({
     "preferences",
 })
 
-# All fields accepted by PATCH = mutable + immutable-after-set
-_ALL_PATCH_FIELDS = _MUTABLE_FIELDS | _IMMUTABLE_FIELDS
+# All fields accepted by PATCH = mutable + all immutable-profile fields that
+# a client may legitimately send (echoing current values is accepted).
+# IMMUTABLE_PROFILE_FIELDS includes system cols (created_at, updated_at, deleted_at)
+# that are never sent by clients; having them in the union is harmless — they will
+# simply never appear in a real PATCH body.
+_ALL_PATCH_FIELDS = _MUTABLE_FIELDS | IMMUTABLE_PROFILE_FIELDS
 
 # Deck-view field set — returned by GET /v1/profiles/* (not own profile)
 _DECK_VIEW_FIELDS = frozenset({
@@ -394,36 +422,41 @@ def _get_user_id_and_sex(event: dict) -> tuple[str, str]:
 
 def _check_immutable_fields(
     patch_data: dict[str, Any],
-    current_row: dict[str, Any] | tuple,
-) -> list[str]:
+    current_row: dict[str, Any],
+) -> str | None:
     """
-    Return a list of immutable field names whose values the client is trying
-    to change (i.e., field is already non-NULL in DB and new value differs).
+    Return the name of the first immutable field that the client is trying to
+    change (i.e., the field is already non-NULL in the DB and the new value
+    differs from the current value), or None if there are no violations.
+
+    Story 15.F7.1: Changed return type from list[str] to str | None so the
+    caller emits { code: 'immutable_field', field: '<name>' } (singular) on
+    the first violation.  Echoing the same value is accepted (idempotent).
 
     Args:
         patch_data:  The validated PATCH request body (field → new value).
-        current_row: The current DB row (dict or indexable sequence with
-                     string keys if dict, else keyed via description).
+        current_row: The current DB row as a dict (convert via _row_to_dict() first).
 
     Returns:
-        List of field names that are violations. Empty list = no violations.
+        The name of the first violated field, or None if no violations.
     """
     if not isinstance(current_row, dict):
         raise TypeError("current_row must be a dict; convert via _row_to_dict() first")
 
-    violations: list[str] = []
-    for field in _IMMUTABLE_FIELDS:
+    for field in IMMUTABLE_PROFILE_FIELDS:
         if field not in patch_data:
             continue
         current_val = current_row.get(field)
         if current_val is None:
+            # Field not yet set — first-time write is allowed.
             continue
         new_val = patch_data[field]
         if str(new_val) == str(current_val):
+            # Idempotent echo — same value, no violation.
             continue
-        violations.append(field)
+        return field
 
-    return violations
+    return None
 
 
 def _should_set_profile_complete(proposed_row: dict[str, Any]) -> bool:
@@ -768,12 +801,14 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
                     return _json_response(404, {"error": "not_found"})
                 current = _row_to_dict(row, cur.description)
 
-            # Step 2: immutable-field check (Lambda 400 BEFORE DB trigger)
-            violations = _check_immutable_fields(patch_data, current)
-            if violations:
+            # Step 2: immutable-field check (Lambda 400 BEFORE DB trigger).
+            # Returns the first violating field name or None.
+            # Story 15.F7.1: response format changed to { code, field } (singular).
+            violation = _check_immutable_fields(patch_data, current)
+            if violation is not None:
                 return _json_response(
                     400,
-                    {"error": "immutable_field", "fields": sorted(violations)},
+                    {"code": "immutable_field", "field": violation},
                 )
 
             # Step 3: build the proposed post-update row (for completion check)
