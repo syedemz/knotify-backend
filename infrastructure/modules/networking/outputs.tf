@@ -32,3 +32,8 @@ output "dynamodb_vpc_endpoint_id" {
   description = "ID of the DynamoDB Gateway VPC endpoint"
   value       = aws_vpc_endpoint.dynamodb.id
 }
+
+output "private_route_table_ids" {
+  description = "List of private (Lambda) route table IDs — one per private subnet. Used by Gateway VPC endpoints that need explicit route table associations."
+  value       = aws_route_table.private[*].id
+}

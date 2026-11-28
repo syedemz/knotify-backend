@@ -1743,3 +1743,37 @@ resource "aws_lambda_permission" "deletion_initiator_api_gateway" {
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/profile/me*"
 }
+
+# ---------------------------------------------------------------------------
+# S3 photo buckets — story 15.F1.4
+#
+# Two sex-partitioned buckets for user photo uploads (profile images and
+# selfies).  Sex partitioning is an architectural hard-cut: male users can
+# only presign into the male bucket; female users can only presign into the
+# female bucket.  Cross-sex S3 access is architecturally impossible because
+# the bucket selection is hard-coded in the uploads Lambda (story 15.F1.5).
+#
+# When use_supabase = true, the networking module is not deployed (no VPC).
+# In that case vpc_id and private_route_table_ids are left empty and the
+# S3 VPC Gateway endpoint is skipped — the buckets themselves are always
+# created.  When use_supabase = false (Aurora path, networking active), the
+# VPC Gateway endpoint and route table associations are created so that
+# VPC-resident Lambdas reach S3 without a NAT gateway.
+# ---------------------------------------------------------------------------
+
+module "s3" {
+  source = "../../modules/s3"
+
+  environment = var.environment
+
+  # Wire VPC networking only when Aurora path is active.  The uploads Lambda
+  # (story 15.F1.5) will also be VPC-resident when use_supabase=false, so
+  # the endpoint is required for it to reach S3.  With use_supabase=true the
+  # Lambda runs outside the VPC and reaches S3 over the public internet —
+  # the VPC endpoint is simply not needed.
+  vpc_id = try(one(module.networking[*].vpc_id), "")
+  private_route_table_ids = try(
+    one(module.networking[*].private_route_table_ids),
+    []
+  )
+}

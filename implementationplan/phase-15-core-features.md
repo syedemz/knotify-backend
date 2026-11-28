@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F1.3 done — match handler extended with deterministic shuffle: ORDER BY md5(user_id::text || dv.user_id::text || hour_bucket::text); cursor changes from UUID keyset to base64-encoded JSON {hour_bucket, offset}; hour_bucket advances on pool exhaustion for endless reshuffle; 3 new pure helpers (_compute_hour_bucket, _encode_deck_cursor, _decode_deck_cursor) + _build_deck_count_sql; 19 new unit tests in test_deck_shuffle_unit.py + 3 integration tests in test_deck_shuffle.py; all 90 match unit tests pass.)
+last_updated: 2026-11-28 (15.F1.4 done — new module infrastructure/modules/s3/ with two sex-partitioned buckets (knotify-photos-male-<env>-<hex> + knotify-photos-female-<env>-<hex>), AES256 SSE, versioning enabled, lifecycle rules (delete-orphans 1 day on uploads/staging/, intelligent-tiering STANDARD_IA at 30 days); conditional VPC Gateway endpoint for S3 (count=0 when use_supabase=true/no VPC, count=1 when networking active) with endpoint policy restricting to both bucket ARNs; networking module outputs.tf extended with private_route_table_ids; dev + prod root modules wire module "s3"; 16 tftest.hcl plan-mode tests all pass; 13 integration tests in test_s3_vpc_endpoint.py; terraform validate clean on dev + prod.)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -123,7 +123,7 @@ stories:
   - id: 15.F1.4
     title: Two sex-partitioned S3 buckets + VPC Gateway endpoint (ex-12.1 + ex-12.2 reshaped)
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: []
     tracking_issue: 209
     acceptance_criteria:

@@ -1620,3 +1620,27 @@ resource "aws_lambda_permission" "deletion_initiator_api_gateway" {
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/profile/me*"
 }
+
+# ---------------------------------------------------------------------------
+# S3 photo buckets — story 15.F1.4
+#
+# Two sex-partitioned buckets for user photo uploads (profile images and
+# selfies).  Sex partitioning is an architectural hard-cut: male users can
+# only presign into the male bucket; female users can only presign into the
+# female bucket.  Cross-sex S3 access is architecturally impossible because
+# the bucket selection is hard-coded in the uploads Lambda (story 15.F1.5).
+#
+# Prod always runs with use_supabase = false (Aurora + VPC networking active).
+# The VPC Gateway endpoint and route table associations are therefore always
+# created in prod so VPC-resident Lambdas reach S3 without a NAT gateway.
+# ---------------------------------------------------------------------------
+
+module "s3" {
+  source = "../../modules/s3"
+
+  environment = var.environment
+
+  # Prod always has the networking module active (use_supabase = false).
+  vpc_id                  = one(module.networking[*].vpc_id)
+  private_route_table_ids = one(module.networking[*].private_route_table_ids)
+}
