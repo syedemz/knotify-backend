@@ -13,14 +13,6 @@ terraform {
 }
 
 # ---------------------------------------------------------------------------
-# Data sources
-# ---------------------------------------------------------------------------
-
-data "aws_caller_identity" "current" {}
-data "aws_region" "current" {}
-data "aws_partition" "current" {}
-
-# ---------------------------------------------------------------------------
 # RSA-2048 private key pairs — generated at apply time
 #
 # One key pair per distribution (male + female) so each distribution's
