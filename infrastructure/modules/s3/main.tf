@@ -228,7 +228,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "female" {
 # ===========================================================================
 
 resource "aws_vpc_endpoint" "s3" {
-  count = coalesce(var.vpc_id, "") != "" ? 1 : 0
+  count = var.vpc_id != null && var.vpc_id != "" ? 1 : 0
 
   vpc_id            = var.vpc_id
   service_name      = "com.amazonaws.${data.aws_region.current.region}.s3"
@@ -272,7 +272,7 @@ resource "aws_vpc_endpoint" "s3" {
 }
 
 resource "aws_vpc_endpoint_route_table_association" "s3_private" {
-  count           = coalesce(var.vpc_id, "") != "" ? length(var.private_route_table_ids) : 0
+  count           = var.vpc_id != null && var.vpc_id != "" ? length(var.private_route_table_ids) : 0
   vpc_endpoint_id = aws_vpc_endpoint.s3[0].id
   route_table_id  = var.private_route_table_ids[count.index]
 }
