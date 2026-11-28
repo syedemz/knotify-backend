@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F2.2 done — new infrastructure/src/functions/notifications/handler.py Lambda serving GET /v1/notifications?limit=N (DynamoDB Query, ScanIndexForward=False, limit clamped [1,50]) and POST /v1/notifications/mark-all-read (UnreadIndex GSI query + UpdateItem per row, returns {marked:N}); new infrastructure/modules/notifications_reader/ Terraform module; notifications_reader IAM role with dynamodb:Query + dynamodb:UpdateItem on Notifications table + UnreadIndex GSI ARN; two aws_apigatewayv2_route resources wired in dev + prod; 23 unit tests pass; 7 integration tests skip-gated (KNOTIFY_RUN_INTEGRATION=1); 4 Terraform module tests pass; Makefile updated with notifications build step; terraform validate clean dev + prod.)
+last_updated: 2026-11-28 (15.F3.2 done — new infrastructure/src/tests/integration/test_chat_pagination.py contract-lock test; seeds 55 messages with deterministic 1-sec timestamps, three-page pagination via messagesByChatRoom(limit=20/30/30, nextToken chained); asserts correct page sizes (20/30/5), correct SK ordering (newest-first), non-null/null nextToken at each stage; uses correct created_at_message_id DynamoDB SK attribute name; skip-gated on AWS_REGION; no implementation changes needed — phase 8 pagination was correct.)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -239,7 +239,7 @@ stories:
   - id: 15.F3.2
     title: Chat listMessages pagination contract-lock test
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: []
     tracking_issue: 214
     acceptance_criteria:
