@@ -196,7 +196,8 @@ class TestF42BlockGate:
         """
         IT-F4.2-3: No block in either direction — normal create must return 201.
 
-        The handler calls fetchone 4 times sequentially:
+        After story 15.F5.3, the handler calls fetchone 5 times sequentially:
+          (0) criteria query    → (False, [], None) — filter disabled, passes through
           (1) already_friends check → None (not friends)
           (2) reverse_pending check → None (no reverse)
           (3) INSERT RETURNING → new row
@@ -207,6 +208,7 @@ class TestF42BlockGate:
 
         new_req_id = str(uuid.uuid4())
         cur.fetchone.side_effect = [
+            (False, [], None),                                 # (0) criteria: disabled
             None,                                              # (1) already_friends: not found
             None,                                              # (2) reverse_pending: not found
             (new_req_id, _SENDER_ID, _RECIPIENT_ID, "pending", "2026-01-01"),  # (3) INSERT RETURNING

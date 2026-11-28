@@ -603,9 +603,21 @@ class TestPostFriendRequests:
             captured_conn.append(c)
             return False  # not blocked — let the INSERT proceed
 
-        # Make the INSERT return a row
+        # Make the INSERT return a row.
+        # fetchone call order after story 15.F5.3 added the criteria query:
+        #   (0) criteria query        -> (False, [], None) — filter disabled, passes
+        #   (1) already-friends check -> None
+        #   (2) reverse-pending check -> None
+        #   (3) INSERT RETURNING      -> new request row
+        #   (4) first_name lookup     -> ("Alice",)
         new_req_id = str(uuid.uuid4())
-        cur.fetchone.return_value = (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01")
+        cur.fetchone.side_effect = [
+            (False, [], None),                                          # (0) criteria: disabled
+            None,                                                       # (1) already-friends: not found
+            None,                                                       # (2) reverse-pending: not found
+            (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01"),   # (3) INSERT RETURNING
+            ("Alice",),                                                 # (4) first_name lookup
+        ]
         cur.description = [
             ("request_id",), ("from_user_id",), ("to_user_id",), ("status",), ("created_at",),
         ]
@@ -677,7 +689,9 @@ class TestPostFriendRequests:
         A valid, unblocked, non-duplicate POST /v1/friend-requests must return
         HTTP 201 with the new request row.
 
-        The handler calls fetchone 4 times in sequence:
+        The handler calls fetchone 5 times in sequence after story 15.F5.3
+        added the criteria query as the first DB check:
+          (0) criteria query          -> (False, [], None) — filter disabled, passes
           (1) already-friends check   -> None
           (2) reverse-pending check   -> None
           (3) INSERT RETURNING        -> new request row
@@ -690,6 +704,7 @@ class TestPostFriendRequests:
 
         new_req_id = str(uuid.uuid4())
         cur.fetchone.side_effect = [
+            (False, [], None),                                          # (0) criteria: disabled
             None,                                                       # (1) not yet friends
             None,                                                       # (2) no reverse pending
             (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01"),   # (3) INSERT RETURNING
@@ -1311,7 +1326,9 @@ class TestRouteDispatch:
         new_req_id = str(uuid.uuid4())
         # Use side_effect so pre-flight fetchone calls return None before the
         # INSERT RETURNING row, preventing spurious 409 responses.
+        # After story 15.F5.3, the criteria query is the first fetchone call.
         cur.fetchone.side_effect = [
+            (False, [], None),                                          # (0) criteria: disabled
             None,                                                       # (1) already-friends: not found
             None,                                                       # (2) reverse-pending: not found
             (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01"),   # (3) INSERT RETURNING

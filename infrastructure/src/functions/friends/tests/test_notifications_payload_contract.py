@@ -105,7 +105,9 @@ def _make_post_conn_with_request_row(req_id: str, first_name: str = "Alice"):
     """
     Build a psycopg2 connection stub suitable for POST /v1/friend-requests.
 
-    The handler calls fetchone in this sequence inside the same rls_context:
+    The handler calls fetchone in this sequence inside the same rls_context
+    (after story 15.F5.3 added the criteria query as the first DB check):
+      0. _SELECT_CRITERIA_SQL        -- (False, [], None)  (filter disabled, passes)
       1. _SELECT_FRIENDSHIP_SQL      -- None  (not yet friends)
       2. _SELECT_REVERSE_PENDING     -- None  (no reverse pending)
       3. _INSERT_FRIEND_REQUEST_SQL  -- (req_id, USER_A, USER_B, 'pending', ts)
@@ -123,6 +125,7 @@ def _make_post_conn_with_request_row(req_id: str, first_name: str = "Alice"):
     cur.fetchall.return_value = []
 
     cur.fetchone.side_effect = [
+        (False, [], None),                                          # (0) criteria: disabled
         None,                                                       # (1) already-friends: not found
         None,                                                       # (2) reverse-pending: not found
         (req_id, _USER_A, _USER_B, "pending", "2026-01-01T00:00:00Z"),  # (3) INSERT RETURNING

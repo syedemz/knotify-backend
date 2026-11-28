@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F5.2 done — profile Lambda extended with GET /v1/profile/filters + PATCH /v1/profile/filters; pure _validate_filters() helper validates age_range, professional_categories count, inbound_profession_filter_values count, and 8 enum fields against reference_enums constants; partial PATCH semantics (only supplied keys updated); two new API GW routes in dev + prod; 43 new unit tests in test_filters_unit.py + 10 skip-gated integration tests in test_profile_filters.py; all 77 profile unit tests pass; terraform validate clean)
+last_updated: 2026-11-28 (15.F5.3 done — POST /v1/friend-requests defense-in-depth: _SELECT_CRITERIA_SQL fetches recipient's inbound_profession_filter_enabled/values + sender's professional_category in one round-trip; _criteria_not_met() pure helper (filter_enabled + sender not in filter_values); check inserted between block gate (1) and already_friends (2) in _handle_post_friend_requests; 7 new unit tests in test_f5_3_criteria_gate.py all pass; side_effect lists in test_handler_unit.py + test_f4_2_block_gate.py + test_notifications_payload_contract.py updated for new 5-call fetchone sequence; 76 passed + 4 skipped; 4 skip-gated integration tests in test_f5_3_criteria_integration.py; terraform fmt clean)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -380,7 +380,7 @@ stories:
   - id: 15.F5.3
     title: POST /v1/friend-requests defense-in-depth — inbound-profession filter
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.2, 15.F4.2]
     tracking_issue: 220
     acceptance_criteria:
