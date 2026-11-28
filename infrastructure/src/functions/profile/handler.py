@@ -1,9 +1,11 @@
 """
 knotify-profile Lambda handler.
 
-Implements four HTTP API Gateway v2 routes:
+Implements six HTTP API Gateway v2 routes:
   GET  /v1/profile/me              — own full profile (all fields, RLS own-row exception)
   PATCH /v1/profile/me             — update own profile with immutable-field semantics
+  GET  /v1/profile/filters         — return the caller's three filter columns
+  PATCH /v1/profile/filters        — replace (not merge) the caller's three filter columns
   GET  /v1/profiles?username=...   — case-insensitive username search, deck-view fields
   GET  /v1/profiles/{userId}       — look up any profile by ID, deck-view fields only
 
@@ -37,8 +39,8 @@ Design notes:
     username. Does NOT include email, phone_number, or family fields.
 
 Dependencies (Lambda layers):
-  - knotify_obs: init_logger, with_edge_secret
-  - knotify_db:  get_connection, rls_context
+  - knotify_obs: init_logger, with_edge_secret, reference_enums
+  - knotify_db:  get_connection, rls_context, encode_prefs
   - boto3: cognito-idp client and lambda client (used only on profile-completion flip)
 """
 
@@ -54,6 +56,15 @@ import knotify_db
 import psycopg2.extras
 from knotify_db import encode_prefs
 from knotify_obs import init_logger, with_edge_secret
+from knotify_obs.reference_enums import (
+    ALLOWED_COUNTRIES,
+    ALLOWED_DISTRICTS,
+    ALLOWED_EDUCATION_LEVELS,
+    ALLOWED_MARITAL_STATUSES,
+    ALLOWED_PROFESSIONAL_CATEGORIES,
+    ALLOWED_RELIGIONS,
+    ALLOWED_SECTS,
+)
 
 # ---------------------------------------------------------------------------
 # Module-level singletons (cold-start optimization)
@@ -264,9 +275,105 @@ WHERE lower(username) = lower(%s)
   AND profile_complete_verified = true
 """
 
+# SQL for GET /v1/profile/filters — returns the three filter columns only.
+_SELECT_FILTERS_SQL = """
+SELECT
+    deck_filter_preferences,
+    inbound_profession_filter_enabled,
+    inbound_profession_filter_values
+FROM users
+WHERE user_id = %s::uuid
+  AND deleted_at IS NULL
+"""
+
+# SQL for PATCH /v1/profile/filters — replaces all three filter columns.
+# RETURNING * returns the three columns in the same order as the SELECT above
+# so the response can be built using the same description helper.
+_UPDATE_FILTERS_SQL = """
+UPDATE users
+SET
+    deck_filter_preferences = %s,
+    inbound_profession_filter_enabled = %s,
+    inbound_profession_filter_values = %s,
+    updated_at = NOW()
+WHERE user_id = %s::uuid
+  AND deleted_at IS NULL
+RETURNING
+    deck_filter_preferences,
+    inbound_profession_filter_enabled,
+    inbound_profession_filter_values
+"""
+
 # ---------------------------------------------------------------------------
 # Pure helper functions (no DB access, no I/O — fully unit-testable)
 # ---------------------------------------------------------------------------
+
+
+def _validate_filters(body: dict) -> dict | None:
+    """
+    Validate a PATCH /v1/profile/filters request body.
+
+    Checks (in this order):
+    1. age_min >= 23, age_max <= 65, age_min <= age_max.
+    2. deck_filter_preferences.professional_categories length <= 3.
+    3. inbound_profession_filter_values length <= 3.
+    4. Enum membership for every list/scalar value that maps to an allowed set.
+
+    Returns None when the body is valid.
+    Returns a dict with keys {"code", "field"} or {"code", "field", "value"}
+    when invalid.  The caller turns this into a 400 response.
+
+    Args:
+        body: The parsed request body dict (may be empty; partial patches allowed).
+    """
+    prefs: dict = body.get("deck_filter_preferences") or {}
+
+    # --- 1. age_range ---
+    age_min = prefs.get("age_min")
+    age_max = prefs.get("age_max")
+    if age_min is not None or age_max is not None:
+        # Treat a missing partner as a no-op for the cross-field check; only
+        # validate the boundary when both are present or when the single
+        # supplied value already violates its solo constraint.
+        if age_min is not None and age_min < 23:
+            return {"code": "invalid_filter", "field": "age_range"}
+        if age_max is not None and age_max > 65:
+            return {"code": "invalid_filter", "field": "age_range"}
+        if age_min is not None and age_max is not None and age_min > age_max:
+            return {"code": "invalid_filter", "field": "age_range"}
+
+    # --- 2. professional_categories count (max 3) ---
+    prof_cats: list = prefs.get("professional_categories") or []
+    if len(prof_cats) > 3:
+        return {"code": "invalid_filter", "field": "professional_categories"}
+
+    # --- 3. inbound_profession_filter_values count (max 3) ---
+    inbound_vals: list = body.get("inbound_profession_filter_values") or []
+    if len(inbound_vals) > 3:
+        return {"code": "invalid_filter", "field": "inbound_profession_filter_values"}
+
+    # --- 4. Enum membership ---
+    _enum_checks: list[tuple[str, list, frozenset]] = [
+        ("religions",             prefs.get("religions") or [],           ALLOWED_RELIGIONS),
+        ("sects",                 prefs.get("sects") or [],               ALLOWED_SECTS),
+        ("countries",             prefs.get("countries") or [],           ALLOWED_COUNTRIES),
+        ("districts",             prefs.get("districts") or [],           ALLOWED_DISTRICTS),
+        ("marital_statuses",      prefs.get("marital_statuses") or [],    ALLOWED_MARITAL_STATUSES),
+        ("professional_categories", prof_cats,                            ALLOWED_PROFESSIONAL_CATEGORIES),
+        ("inbound_profession_filter_values", inbound_vals,                ALLOWED_PROFESSIONAL_CATEGORIES),
+    ]
+    for field_name, values, allowed in _enum_checks:
+        for val in values:
+            if val not in allowed:
+                return {"code": "invalid_filter_value", "field": field_name, "value": val}
+
+    # min_education_level is a scalar, not a list
+    edu = prefs.get("min_education_level")
+    if edu is not None and edu not in ALLOWED_EDUCATION_LEVELS:
+        return {"code": "invalid_filter_value", "field": "min_education_level", "value": edu}
+
+    return None
+
 
 def _get_user_id_and_sex(event: dict) -> tuple[str, str]:
     """
@@ -463,6 +570,126 @@ def _invoke_refresh_lambda() -> None:
 # ---------------------------------------------------------------------------
 # Sub-handlers (each handles exactly one route)
 # ---------------------------------------------------------------------------
+
+
+def _handle_get_profile_filters(event: dict, user_id: str, user_sex: str) -> dict:
+    """
+    GET /v1/profile/filters — return the caller's three filter columns.
+
+    Returns:
+        {
+            deck_filter_preferences: {...},
+            inbound_profession_filter_enabled: bool,
+            inbound_profession_filter_values: [...],
+        }
+
+    Uses RLS context so the own-row exception applies (user can always read
+    their own row regardless of sex).
+    """
+    conn = _get_conn()
+    try:
+        with knotify_db.rls_context(conn, user_id, user_sex):
+            with conn.cursor() as cur:
+                cur.execute(_SELECT_FILTERS_SQL, (user_id,))
+                row = cur.fetchone()
+                if row is None:
+                    return _json_response(404, {"error": "not_found"})
+                result = _row_to_dict(row, cur.description)
+    except Exception:
+        conn.close()
+        global _conn
+        _conn = None
+        raise
+
+    return _json_response(200, result)
+
+
+def _handle_patch_profile_filters(event: dict, user_id: str, user_sex: str) -> dict:
+    """
+    PATCH /v1/profile/filters — replace (not merge) the caller's three filter columns.
+
+    Accepted body shape:
+        {
+            deck_filter_preferences?: {...},
+            inbound_profession_filter_enabled?: bool,
+            inbound_profession_filter_values?: [...],
+        }
+
+    All three keys are optional in the body.  Keys not present in the body keep
+    their current DB value (partial PATCH semantics — only supplied keys are updated).
+
+    Validation order per story 15.F5.2:
+      1. age_min/age_max bounds and ordering.
+      2. professional_categories count <= 3.
+      3. inbound_profession_filter_values count <= 3.
+      4. Enum membership for each list/scalar field.
+
+    Returns the updated three-column snapshot on success (200).
+    Returns 400 on any validation failure before touching the DB.
+    """
+    body_raw = event.get("body")
+    if not body_raw:
+        return _json_response(400, {"error": "missing_body"})
+
+    try:
+        body: dict = json.loads(body_raw)
+    except (json.JSONDecodeError, TypeError):
+        return _json_response(400, {"error": "invalid_json"})
+
+    if not isinstance(body, dict):
+        return _json_response(400, {"error": "body_must_be_object"})
+
+    # Validation is pure — no DB round-trip needed before checking.
+    err = _validate_filters(body)
+    if err:
+        return _json_response(400, err)
+
+    # Determine which columns to update.  Only columns present in the body
+    # are written; absent columns keep their DB value.
+    set_clauses: list[str] = []
+    set_values: list[Any] = []
+
+    if "deck_filter_preferences" in body:
+        set_clauses.append("deck_filter_preferences = %s")
+        set_values.append(psycopg2.extras.Json(body["deck_filter_preferences"] or {}))
+
+    if "inbound_profession_filter_enabled" in body:
+        set_clauses.append("inbound_profession_filter_enabled = %s")
+        set_values.append(bool(body["inbound_profession_filter_enabled"]))
+
+    if "inbound_profession_filter_values" in body:
+        set_clauses.append("inbound_profession_filter_values = %s")
+        set_values.append(body["inbound_profession_filter_values"] or [])
+
+    if not set_clauses:
+        # Empty body — nothing to do; return current state.
+        return _handle_get_profile_filters(event, user_id, user_sex)
+
+    update_sql = (
+        f"UPDATE users SET {', '.join(set_clauses)}, updated_at = NOW() "
+        f"WHERE user_id = %s::uuid AND deleted_at IS NULL "
+        f"RETURNING deck_filter_preferences, inbound_profession_filter_enabled, "
+        f"inbound_profession_filter_values"
+    )
+    set_values.append(user_id)
+
+    conn = _get_conn()
+    try:
+        with knotify_db.rls_context(conn, user_id, user_sex):
+            with conn.cursor() as cur:
+                cur.execute(update_sql, set_values)
+                row = cur.fetchone()
+                if row is None:
+                    return _json_response(404, {"error": "not_found"})
+                result = _row_to_dict(row, cur.description)
+    except Exception:
+        conn.close()
+        global _conn
+        _conn = None
+        raise
+
+    return _json_response(200, result)
+
 
 def _handle_get_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
     """
@@ -677,6 +904,7 @@ def _handle_get_profiles_by_id(event: dict, user_id: str, user_sex: str) -> dict
 # ---------------------------------------------------------------------------
 
 _PATH_PROFILE_ME = "/v1/profile/me"
+_PATH_PROFILE_FILTERS = "/v1/profile/filters"
 _PATH_PROFILES_PREFIX = "/v1/profiles"
 _PROFILE_ID_RE = re.compile(r"^/v1/profiles/([0-9a-fA-F-]{36})$")
 
@@ -688,6 +916,8 @@ def _dispatch(event: dict, user_id: str, user_sex: str) -> dict:
     Routes:
       GET  /v1/profile/me              → _handle_get_profile_me
       PATCH /v1/profile/me             → _handle_patch_profile_me
+      GET  /v1/profile/filters         → _handle_get_profile_filters
+      PATCH /v1/profile/filters        → _handle_patch_profile_filters
       GET  /v1/profiles?username=...   → _handle_get_profiles_by_username
       GET  /v1/profiles/{userId}       → _handle_get_profiles_by_id
     """
@@ -700,6 +930,12 @@ def _dispatch(event: dict, user_id: str, user_sex: str) -> dict:
 
     if method == "PATCH" and path == _PATH_PROFILE_ME:
         return _handle_patch_profile_me(event, user_id, user_sex)
+
+    if method == "GET" and path == _PATH_PROFILE_FILTERS:
+        return _handle_get_profile_filters(event, user_id, user_sex)
+
+    if method == "PATCH" and path == _PATH_PROFILE_FILTERS:
+        return _handle_patch_profile_filters(event, user_id, user_sex)
 
     # GET /v1/profiles?username=...
     if method == "GET" and path == _PATH_PROFILES_PREFIX:

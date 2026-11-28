@@ -695,6 +695,23 @@ resource "aws_apigatewayv2_route" "get_profiles_by_id" {
   authorizer_id      = module.api_gateway.authorizer_id
 }
 
+# story 15.F5.2 — filter preferences endpoints
+resource "aws_apigatewayv2_route" "get_profile_filters" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/profile/filters"
+  target             = "integrations/${aws_apigatewayv2_integration.profile.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "patch_profile_filters" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "PATCH /v1/profile/filters"
+  target             = "integrations/${aws_apigatewayv2_integration.profile.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
 resource "aws_lambda_permission" "profile_api_gateway" {
   statement_id  = "AllowProfileAPIGatewayInvoke"
   action        = "lambda:InvokeFunction"

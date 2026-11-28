@@ -782,10 +782,26 @@ resource "aws_apigatewayv2_route" "get_profiles_by_id" {
   authorizer_id      = module.api_gateway.authorizer_id
 }
 
-# Lambda permission — scoped to the four profile routes' source ARNs.
-# Using a wildcard over the profile function's paths avoids having to
-# enumerate the execute-API ARN pattern for each route individually while
-# remaining tightly scoped to the profile function (not the entire API).
+# story 15.F5.2 — filter preferences endpoints
+resource "aws_apigatewayv2_route" "get_profile_filters" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/profile/filters"
+  target             = "integrations/${aws_apigatewayv2_integration.profile.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "patch_profile_filters" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "PATCH /v1/profile/filters"
+  target             = "integrations/${aws_apigatewayv2_integration.profile.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# Lambda permission — scoped to the six profile routes' source ARNs.
+# The wildcard /v1/profile* covers /v1/profile/me, /v1/profile/filters,
+# and /v1/profiles/{userId}. The route-level JWT authorizer gates access.
 resource "aws_lambda_permission" "profile_api_gateway" {
   statement_id  = "AllowProfileAPIGatewayInvoke"
   action        = "lambda:InvokeFunction"

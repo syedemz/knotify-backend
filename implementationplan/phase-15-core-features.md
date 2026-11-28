@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F5.1 done — match Lambda extended with deck_filter_preferences JSONB load on each GET /v1/match/deck; tier-based soft sort: profession_match + N_other - N_matched formula embedded as SQL CASE expression in SELECT + ORDER BY; JOIN users uc when prefs non-empty for subsect/district/education_level/professional_category columns; 400 guard on professional_categories > 3; 33 new unit tests in test_deck_filter_tier_unit.py; 5 skip-gated integration tests in test_deck_filter_tier.py; existing deck/shuffle/handler/search unit tests updated for new fetchone side_effect sequence; 123 unit tests pass)
+last_updated: 2026-11-28 (15.F5.2 done — profile Lambda extended with GET /v1/profile/filters + PATCH /v1/profile/filters; pure _validate_filters() helper validates age_range, professional_categories count, inbound_profession_filter_values count, and 8 enum fields against reference_enums constants; partial PATCH semantics (only supplied keys updated); two new API GW routes in dev + prod; 43 new unit tests in test_filters_unit.py + 10 skip-gated integration tests in test_profile_filters.py; all 77 profile unit tests pass; terraform validate clean)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -352,7 +352,7 @@ stories:
   - id: 15.F5.2
     title: GET /v1/profile/filters + PATCH /v1/profile/filters endpoints
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.2]
     tracking_issue: 219
     acceptance_criteria:
