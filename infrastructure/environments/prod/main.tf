@@ -254,6 +254,11 @@ module "iam_roles" {
   chat_room_membership_table_arn = module.dynamodb.chat_room_membership_arn
   chat_messages_table_arn        = module.dynamodb.chat_messages_arn
   notifications_table_arn        = module.dynamodb.notifications_arn
+
+  # Scope uploads_writer role's s3:PutObject to the two photo bucket ARNs (story 15.F1.5).
+  # Forward references — Terraform resolves these after module "s3" is declared below.
+  male_photo_bucket_arn   = module.s3.male_bucket_arn
+  female_photo_bucket_arn = module.s3.female_bucket_arn
 }
 
 # ---------------------------------------------------------------------------
@@ -1643,4 +1648,78 @@ module "s3" {
   # Prod always has the networking module active (use_supabase = false).
   vpc_id                  = one(module.networking[*].vpc_id)
   private_route_table_ids = one(module.networking[*].private_route_table_ids)
+}
+
+# ---------------------------------------------------------------------------
+# knotify-uploads Lambda — story 15.F1.5
+#
+# Implements two routes:
+#   POST /v1/profile/photos  — presigned S3 PutObject URL for a profile image
+#   POST /v1/profile/selfie  — presigned S3 PutObject URL for a selfie
+#
+# Uses the uploads_writer IAM role (app_user credential + s3:PutObject on
+# both photo buckets).
+# ---------------------------------------------------------------------------
+
+module "uploads" {
+  source = "../../modules/lambda"
+
+  function_name = "knotify-uploads-${var.environment}"
+  handler       = "handler.handler"
+  filename      = "${path.module}/../../../build/uploads.zip"
+
+  layers = [
+    module.observability_layer.layer_arn,
+    module.db_layer.layer_arn,
+  ]
+
+  role_arn = module.iam_roles.role_arns["uploads_writer"]
+
+  vpc_config = {
+    subnet_ids         = one(module.networking[*].private_subnet_ids)
+    security_group_ids = [one(module.networking[*].lambda_security_group_id)]
+  }
+
+  environment_variables = merge(local.db_env_vars, {
+    DB_SECRET_NAME     = "knotify-${var.environment}-app-user-credential"
+    EDGE_SECRET        = module.cloudfront.edge_secret
+    MALE_BUCKET_NAME   = module.s3.male_bucket_name
+    FEMALE_BUCKET_NAME = module.s3.female_bucket_name
+  })
+}
+
+# ---------------------------------------------------------------------------
+# API Gateway wiring — story 15.F1.5
+# ---------------------------------------------------------------------------
+
+resource "aws_apigatewayv2_integration" "uploads" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.uploads.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "post_profile_photos" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/profile/photos"
+  target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "post_profile_selfie" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/profile/selfie"
+  target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_lambda_permission" "uploads_api_gateway" {
+  statement_id  = "AllowUploadsAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.uploads.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/profile*"
 }

@@ -1833,3 +1833,78 @@ resource "aws_iam_role_policy" "deletion_initiator_stepfunctions" {
   role   = aws_iam_role.deletion_initiator.name
   policy = data.aws_iam_policy_document.deletion_initiator_stepfunctions.json
 }
+
+# ===========================================================================
+# Role: uploads_writer (story 15.F1.5)
+#
+# For the knotify-uploads Lambda that generates presigned S3 PutObject URLs
+# for profile photos and selfies.
+#
+# Permissions:
+#   - VPC access (Lambda ENI attachment) — same pattern as all domain Lambdas
+#   - GetSecretValue on the app_user credential — needed to look up users.sex
+#     from Aurora before picking the target bucket
+#   - s3:PutObject on both sex-partitioned photo buckets — required so the
+#     presigned URL can be generated; the client performs the actual PUT via
+#     the presigned URL.  The ARNs are passed in from the s3 module outputs.
+#
+# Note on presigned URL signing:
+#   boto3.generate_presigned_url delegates signing to the executing IAM role.
+#   The role MUST have s3:PutObject on the target bucket or S3 will reject
+#   the signed request (even though no direct PUT occurs from Lambda).
+# ===========================================================================
+
+resource "aws_iam_role" "uploads_writer" {
+  name               = "knotify-${var.environment}-uploads-writer"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "uploads_writer_vpc_access" {
+  role       = aws_iam_role.uploads_writer.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+# GetSecretValue on the app_user credential so the Lambda can open a DB
+# connection to look up users.sex.
+data "aws_iam_policy_document" "uploads_writer_app_user_credential" {
+  statement {
+    sid    = "ReadAppUserCredential"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+    ]
+    resources = [
+      "${local.sm_arn_prefix}:secret:knotify-${var.environment}-app-user-credential-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "uploads_writer_app_user_credential" {
+  name   = "uploads-writer-app-user-credential"
+  role   = aws_iam_role.uploads_writer.name
+  policy = data.aws_iam_policy_document.uploads_writer_app_user_credential.json
+}
+
+# s3:PutObject on both sex-partitioned photo buckets.
+# Scoped to exact bucket ARNs (not "*") per least-privilege principle.
+# Default fallback patterns used in IAM unit tests (s3 module not in scope
+# for those tests) — the fallbacks validate but do not match real buckets.
+data "aws_iam_policy_document" "uploads_writer_s3_put" {
+  statement {
+    sid    = "PutObjectPhotoBuckets"
+    effect = "Allow"
+    actions = [
+      "s3:PutObject",
+    ]
+    resources = [
+      var.male_photo_bucket_arn != "" ? "${var.male_photo_bucket_arn}/*" : "arn:aws:s3:::knotify-photos-male-*/*",
+      var.female_photo_bucket_arn != "" ? "${var.female_photo_bucket_arn}/*" : "arn:aws:s3:::knotify-photos-female-*/*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "uploads_writer_s3_put" {
+  name   = "uploads-writer-s3-put"
+  role   = aws_iam_role.uploads_writer.name
+  policy = data.aws_iam_policy_document.uploads_writer_s3_put.json
+}

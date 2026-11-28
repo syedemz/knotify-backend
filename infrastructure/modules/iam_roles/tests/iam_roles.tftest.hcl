@@ -2162,3 +2162,71 @@ run "role_arns_output_contains_hard_delete_user_chat_messages" {
     error_message = "role_arns[hard_delete_user_chat_messages] must be wired to aws_iam_role.hard_delete_user_chat_messages.arn"
   }
 }
+
+# ---------------------------------------------------------------------------
+# uploads_writer role tests — story 15.F1.5
+# ---------------------------------------------------------------------------
+
+run "uploads_writer_role_exists_with_vpc_access" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.uploads_writer_vpc_access.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+    error_message = "uploads_writer must attach AWSLambdaVPCAccessExecutionRole"
+  }
+}
+
+run "uploads_writer_app_user_credential_inline_policy_exists" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = can(aws_iam_role_policy.uploads_writer_app_user_credential.name)
+    error_message = "uploads_writer app_user_credential inline policy must be declared"
+  }
+}
+
+run "uploads_writer_s3_put_inline_policy_exists" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = can(aws_iam_role_policy.uploads_writer_s3_put.name)
+    error_message = "uploads_writer s3_put inline policy must be declared"
+  }
+}
+
+run "role_arns_output_contains_uploads_writer" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.uploads_writer
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-uploads-writer"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["uploads_writer"] == "arn:aws:iam::123456789012:role/knotify-test-uploads-writer"
+    error_message = "role_arns[uploads_writer] must be wired to aws_iam_role.uploads_writer.arn"
+  }
+}

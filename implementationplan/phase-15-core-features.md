@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F1.4 done — new module infrastructure/modules/s3/ with two sex-partitioned buckets (knotify-photos-male-<env>-<hex> + knotify-photos-female-<env>-<hex>), AES256 SSE, versioning enabled, lifecycle rules (delete-orphans 1 day on uploads/staging/, intelligent-tiering STANDARD_IA at 30 days); conditional VPC Gateway endpoint for S3 (count=0 when use_supabase=true/no VPC, count=1 when networking active) with endpoint policy restricting to both bucket ARNs; networking module outputs.tf extended with private_route_table_ids; dev + prod root modules wire module "s3"; 16 tftest.hcl plan-mode tests all pass; 13 integration tests in test_s3_vpc_endpoint.py; terraform validate clean on dev + prod.)
+last_updated: 2026-11-28 (15.F1.5 done — new knotify-uploads Lambda at infrastructure/src/functions/uploads/handler.py implementing POST /v1/profile/photos + POST /v1/profile/selfie; reads users.sex from DB via JWT sub, hard-coded sex→bucket mapping via MALE_BUCKET_NAME/FEMALE_BUCKET_NAME env vars, object keys sha256(user_id)/Selfie/<uuid>.jpg and /ProfileImages/<uuid>.jpg, expiresIn=300, AES256 SSE header required; new uploads_writer IAM role in iam_roles module with VPC access + GetSecretValue + s3:PutObject on both bucket ARNs; aws_apigatewayv2_route for both routes with Cognito JWT authorizer in dev + prod; 19 unit tests pass; 4 integration tests in test_uploads_integration.py; 4 new tftest.hcl tests for uploads_writer role (87 total pass); test_route_wiring.py updated to include both new routes; terraform validate clean on dev + prod.)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -145,7 +145,7 @@ stories:
   - id: 15.F1.5
     title: knotify-uploads Lambda with per-sex presigned URLs + API routes (ex-12.3 + ex-12.4 reshaped)
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.4]
     tracking_issue: 210
     acceptance_criteria:

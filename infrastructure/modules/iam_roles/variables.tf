@@ -157,3 +157,19 @@ variable "supabase_master_user_secret_arn" {
   type        = string
   default     = ""
 }
+
+# ---------------------------------------------------------------------------
+# Story 15.F1.5 — uploads_writer IAM role S3 scoping
+# ---------------------------------------------------------------------------
+
+variable "male_photo_bucket_arn" {
+  description = "ARN of the male photo S3 bucket. Used to scope uploads_writer role's s3:PutObject permission (story 15.F1.5). Pass module.s3.male_bucket_arn from each environment root module."
+  type        = string
+  default     = ""
+}
+
+variable "female_photo_bucket_arn" {
+  description = "ARN of the female photo S3 bucket. Used to scope uploads_writer role's s3:PutObject permission (story 15.F1.5). Pass module.s3.female_bucket_arn from each environment root module."
+  type        = string
+  default     = ""
+}
