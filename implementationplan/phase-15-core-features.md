@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (post-brainstorm rewrite — see `phasebrainstorms/phase-15-core-features-brainstorm.md`. Key changes: F1.7 deleted (push_tokens Lambda already shipped in phase 8); F2.1 rewritten as a verify-and-gap-fill against the existing DynamoDB Notifications stream (no synchronous Expo call); F2.2 rewritten to read from DynamoDB (not a new Postgres table); F1.3 pinned to ORDER BY on hour_bucket seed (no seen-tracker); F4.1 audit-first before any schema touch; stale "phase-16" references replaced with "phase-6"; deck route fixed to `/v1/match/deck`; Lambda path prefix fixed to `infrastructure/src/functions/`; F4.3 depends_on corrected; F8.6 F1.6 dep removed; F5.2 validation moved from Postgres reference tables to a new `knotify_obs.reference_enums` Python module seeded from `knotify-frontend/src/config/options/`. Original creation 2026-11-27 from `knotify-frontend/docs/superpowers/specs/2026-11-27-phase-17-core-features-design.md`; absorbs the entirety of former phase 12 "S3 photos and uploads" which is deleted from the index.)
+last_updated: 2026-11-28 (15.F1.2 done — migration 0023 adds deck_filter_preferences JSONB + inbound_profession_filter_enabled BOOLEAN + inbound_profession_filter_values TEXT[] to users; GIN + btree indexes; db-schema.json created; knotify_obs/reference_enums.py module with 7 frozensets + EDUCATION_LEVEL_ORDINALS; 13 unit tests all pass.)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -79,7 +79,7 @@ stories:
   - id: 15.F1.2
     title: Filter schema migration + reference_enums Python layer module
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: []
     tracking_issue: 207
     acceptance_criteria:
