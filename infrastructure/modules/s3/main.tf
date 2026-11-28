@@ -17,7 +17,6 @@ terraform {
 # ---------------------------------------------------------------------------
 
 data "aws_region" "current" {}
-data "aws_caller_identity" "current" {}
 
 # ---------------------------------------------------------------------------
 # Bucket name suffix — 4 random bytes as hex (8 characters).
