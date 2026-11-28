@@ -217,6 +217,12 @@ run "female_bucket_versioning_is_enabled" {
 # ---------------------------------------------------------------------------
 # T9: Male bucket lifecycle — delete-orphans rule on uploads/staging/ prefix
 # Objects under uploads/staging/ expire after 1 day.
+#
+# Use a nested for expression to iterate expiration (a set-of-object in the
+# AWS provider schema) rather than direct [0] indexing. Direct indexing
+# produces "Invalid index" on Terraform < 1.12 with mock_provider because
+# optional set-typed blocks are presented as empty collections at plan time
+# in those versions; iterating with `for` is safe across all 1.9+ versions.
 # ---------------------------------------------------------------------------
 run "male_bucket_lifecycle_staging_expires_1_day" {
   command = plan
@@ -226,10 +232,8 @@ run "male_bucket_lifecycle_staging_expires_1_day" {
       length([
         for rule in aws_s3_bucket_lifecycle_configuration.male.rule :
         rule if rule.id == "delete-orphans" &&
-        length(rule.expiration) > 0 &&
-        rule.expiration[0].days == 1 &&
-        length(rule.filter) > 0 &&
-        rule.filter[0].prefix == "uploads/staging/"
+        length([for exp in rule.expiration : exp if exp.days == 1]) > 0 &&
+        length([for f in rule.filter : f if f.prefix == "uploads/staging/"]) > 0
       ]) == 1
     )
     error_message = "Male bucket must have a 'delete-orphans' lifecycle rule expiring uploads/staging/ objects after 1 day"
@@ -248,10 +252,8 @@ run "female_bucket_lifecycle_staging_expires_1_day" {
       length([
         for rule in aws_s3_bucket_lifecycle_configuration.female.rule :
         rule if rule.id == "delete-orphans" &&
-        length(rule.expiration) > 0 &&
-        rule.expiration[0].days == 1 &&
-        length(rule.filter) > 0 &&
-        rule.filter[0].prefix == "uploads/staging/"
+        length([for exp in rule.expiration : exp if exp.days == 1]) > 0 &&
+        length([for f in rule.filter : f if f.prefix == "uploads/staging/"]) > 0
       ]) == 1
     )
     error_message = "Female bucket must have a 'delete-orphans' lifecycle rule expiring uploads/staging/ objects after 1 day"

@@ -44,7 +44,7 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.11.4"
+          terraform_version: "1.15.3"
 
       - name: Terraform fmt check
         run: terraform fmt -check -recursive infrastructure/
@@ -99,7 +99,7 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.11.4"
+          terraform_version: "1.15.3"
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -150,7 +150,7 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.11.4"
+          terraform_version: "1.15.3"
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -195,7 +195,7 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.11.4"
+          terraform_version: "1.15.3"
 
       - name: Run module tests
         run: |
@@ -230,7 +230,7 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.11.4"
+          terraform_version: "1.15.3"
 
       - name: Download dev plan artifact
         uses: actions/download-artifact@v4
@@ -270,7 +270,7 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.11.4"
+          terraform_version: "1.15.3"
 
       - name: Download prod plan artifact
         uses: actions/download-artifact@v4
@@ -310,7 +310,7 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.11.4"
+          terraform_version: "1.15.3"
 
       - name: Setup Python
         uses: actions/setup-python@v5
