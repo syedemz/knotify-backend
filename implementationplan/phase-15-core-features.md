@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-28 (15.F1.2 done — migration 0023 adds deck_filter_preferences JSONB + inbound_profession_filter_enabled BOOLEAN + inbound_profession_filter_values TEXT[] to users; GIN + btree indexes; db-schema.json created; knotify_obs/reference_enums.py module with 7 frozensets + EDUCATION_LEVEL_ORDINALS; 13 unit tests all pass.)
+last_updated: 2026-11-28 (15.F1.3 done — match handler extended with deterministic shuffle: ORDER BY md5(user_id::text || dv.user_id::text || hour_bucket::text); cursor changes from UUID keyset to base64-encoded JSON {hour_bucket, offset}; hour_bucket advances on pool exhaustion for endless reshuffle; 3 new pure helpers (_compute_hour_bucket, _encode_deck_cursor, _decode_deck_cursor) + _build_deck_count_sql; 19 new unit tests in test_deck_shuffle_unit.py + 3 integration tests in test_deck_shuffle.py; all 90 match unit tests pass.)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -108,7 +108,7 @@ stories:
   - id: 15.F1.3
     title: Deck Lambda deterministic shuffle + hour-bucket cursor advance
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.2]
     tracking_issue: 208
     acceptance_criteria:

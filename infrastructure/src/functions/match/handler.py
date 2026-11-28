@@ -28,6 +28,14 @@ Design notes:
     propagate through materialized views, so an explicit opposite-sex WHERE
     using the app.requesting_user_sex GUC is the sole enforcement mechanism
     on the deck path. rls_context() sets that GUC via SET LOCAL.
+  - Deck shuffle (story 15.F1.3): the deck ORDER BY uses md5(requester_id ||
+    candidate_id || hour_bucket) to produce a deterministic per-requester per-
+    hour shuffle. Pagination uses OFFSET rather than keyset. The cursor
+    serialises (hour_bucket, offset) as base64-encoded JSON. When a page
+    exhausts the pool for the current hour_bucket (offset >= pool_size), the
+    cursor advances to (hour_bucket + 1, 0) so the client receives an endless
+    reshuffled pool. The endpoint returns [] only when the globally-eligible
+    pool is literally zero.
 
 Dependencies (Lambda layers):
   - knotify_obs: init_logger, with_edge_secret, require_profile_complete,
@@ -37,8 +45,10 @@ Dependencies (Lambda layers):
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import time
 import urllib.parse
 from typing import Any
 
@@ -184,6 +194,73 @@ def _validate_search_body(body: dict) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Deck shuffle helpers (story 15.F1.3)
+# ---------------------------------------------------------------------------
+
+
+def _compute_hour_bucket(epoch: float) -> int:
+    """
+    Compute the hour bucket for the deterministic shuffle.
+
+    hour_bucket = floor(epoch / 3600) where epoch is Unix time in seconds.
+    Changes once per hour; candidates are reshuffled each time the bucket turns.
+
+    Args:
+        epoch: Unix timestamp in seconds (float or int).
+
+    Returns:
+        Integer hour bucket. Identical calls within the same wall-clock hour
+        return the same value.
+    """
+    return int(epoch // 3600)
+
+
+def _encode_deck_cursor(hour_bucket: int, offset: int) -> str:
+    """
+    Serialise (hour_bucket, offset) into a URL-safe base64-encoded JSON cursor.
+
+    The cursor is opaque to the client. It encodes both the current shuffle
+    epoch (hour_bucket) and the number of rows already delivered (offset) so
+    the server can reproduce the exact same ORDER BY md5(...) sequence and
+    skip the rows already seen.
+
+    Args:
+        hour_bucket: Integer from _compute_hour_bucket.
+        offset:      Number of rows delivered to the client so far in this
+                     hour_bucket window.
+
+    Returns:
+        URL-safe base64 string with no padding characters.
+    """
+    payload = json.dumps({"hour_bucket": hour_bucket, "offset": offset}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(payload.encode()).rstrip(b"=").decode()
+
+
+def _decode_deck_cursor(cursor: str) -> tuple[int, int] | None:
+    """
+    Deserialise a base64-encoded JSON cursor from the client.
+
+    Args:
+        cursor: The opaque cursor string from the previous response's
+                next_cursor field.
+
+    Returns:
+        (hour_bucket, offset) on success.
+        None if the cursor is malformed, missing required keys, or is a legacy
+        UUID cursor from the pre-15.F1.3 keyset pagination model.
+    """
+    try:
+        # Restore padding that _encode_deck_cursor stripped
+        padded = cursor + "=" * (4 - len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded).decode())
+        hour_bucket = int(payload["hour_bucket"])
+        offset = int(payload["offset"])
+        return hour_bucket, offset
+    except (KeyError, TypeError, ValueError, UnicodeDecodeError, Exception):
+        return None
+
+
 def _is_empty_vector(vec: list[float] | None) -> bool:
     """
     Return True if the vector should be treated as empty/unset.
@@ -322,7 +399,8 @@ def _build_deck_sql(
     *,
     user_id: str,
     user_sex: str,
-    cursor: str | None = None,
+    hour_bucket: int,
+    offset: int,
     filters: dict | None = None,
 ) -> tuple[str, tuple]:
     """
@@ -331,7 +409,7 @@ def _build_deck_sql(
     Returns:
         (sql_string, params_tuple)
 
-    SQL design:
+    SQL design (story 15.F1.3 — deterministic shuffle):
       - Reads from deck_view aliased as dv (materialized view; already
         filtered to profile_complete_verified = true and deleted_at IS NULL).
       - Explicit opposite-sex WHERE using the app.requesting_user_sex GUC:
@@ -340,28 +418,90 @@ def _build_deck_sql(
         views — without this predicate, requester could see same-sex rows.
       - block_filter("dv.user_id") enforces mutual-block exclusion.
       - Optional hard filters (countries / religion / age) from ?filters= param.
-      - Optional cursor: WHERE dv.user_id > %s::uuid for keyset pagination.
-      - ORDER BY dv.user_id ASC, LIMIT 20.
+      - ORDER BY md5(%s::text || dv.user_id::text || %s::text)
+        where the two bound params are (user_id, hour_bucket). This produces a
+        deterministic per-requester per-hour shuffle. All calls within the same
+        hour_bucket window return candidates in identical order, making OFFSET-
+        based pagination stable.
+      - OFFSET %s LIMIT 20: skips the rows already delivered to the client.
+        OFFSET is safe here because deck_view is refreshed periodically (not
+        continuously) so the pool is stable across pages within one refresh
+        cycle. If the view is refreshed mid-session the worst case is a slight
+        duplicate or skip on the next page; this is acceptable for a swipe deck.
 
     Parameter order in the returned tuple:
-      1. self-exclusion (user_id — dv.user_id != %s::uuid)
-      2. block_filter first %s  (user_id — blocked_id direction)
-      3. block_filter second %s (user_id — blocker_id direction)
-      4. (optional) countries array     if filters present
-      5. (optional) religion string     if filters present
-      6. (optional) age_min int         if filters present
-      7. (optional) age_max int         if filters present
-      8. (optional) cursor UUID string  if cursor present
+      1. user_id  (ORDER BY md5 — first concat operand)
+      2. hour_bucket (ORDER BY md5 — third concat operand, cast to text in SQL)
+      3. self-exclusion (user_id — dv.user_id != %s::uuid)
+      4. block_filter first %s  (user_id — blocked_id direction)
+      5. block_filter second %s (user_id — blocker_id direction)
+      6. (optional) countries array     if filters present
+      7. (optional) religion string     if filters present
+      8. (optional) age_min int         if filters present
+      9. (optional) age_max int         if filters present
+      10. offset int (OFFSET clause)
     """
     bf = block_filter("dv.user_id")
 
-    # Three user_id slots, in placeholder order:
-    #   1. explicit self-exclusion (defence-in-depth — see hotfix
-    #      user-sex-jwt-propagation: if the GUC is empty the opposite-sex
-    #      predicate degrades to `dv.sex != ''`, which lets the requester
-    #      leak into their own deck).
-    #   2. block_filter blocked_id direction
-    #   3. block_filter blocker_id direction
+    # md5 ORDER BY params: requester user_id (text) and hour_bucket (cast in SQL)
+    params: list[Any] = [user_id, hour_bucket, user_id, user_id, user_id]
+
+    where_clauses = [
+        "dv.sex != current_setting('app.requesting_user_sex', true)",
+        "dv.user_id != %s::uuid",
+        bf,
+    ]
+
+    if filters:
+        countries: list[str] = filters["countries"]
+        religion: str = filters["religion"]
+        age_min: int = filters["age_min"]
+        age_max: int = filters["age_max"]
+
+        where_clauses.append("dv.resident_country_code = ANY(%s)")
+        params.append(countries)
+
+        where_clauses.append("dv.religion = %s")
+        params.append(religion)
+
+        where_clauses.append("dv.age >= %s")
+        params.append(age_min)
+
+        where_clauses.append("dv.age <= %s")
+        params.append(age_max)
+
+    params.append(offset)
+
+    where_sql = "\n  AND ".join(where_clauses)
+
+    sql = (
+        f"SELECT {_DECK_RESULT_COLS} "
+        f"FROM deck_view dv "
+        f"WHERE {where_sql} "
+        f"ORDER BY md5(%s::text || dv.user_id::text || %s::text) "
+        f"LIMIT {_DECK_PAGE_SIZE} OFFSET %s"
+    )
+
+    return sql, tuple(params)
+
+
+def _build_deck_count_sql(
+    *,
+    user_id: str,
+    filters: dict | None = None,
+) -> tuple[str, tuple]:
+    """
+    Build a parameterised COUNT(*) SQL that mirrors _build_deck_sql's WHERE
+    clause (minus the ORDER BY / OFFSET / LIMIT).
+
+    Used to determine pool_size so the handler can decide when the cursor
+    should advance to the next hour_bucket.
+
+    Parameter order: same as _build_deck_sql positions 3–9 (self-exclusion,
+    block_filter ×2, optional filter params).
+    """
+    bf = block_filter("dv.user_id")
+
     params: list[Any] = [user_id, user_id, user_id]
 
     where_clauses = [
@@ -388,18 +528,12 @@ def _build_deck_sql(
         where_clauses.append("dv.age <= %s")
         params.append(age_max)
 
-    if cursor is not None:
-        where_clauses.append("dv.user_id > %s::uuid")
-        params.append(cursor)
-
     where_sql = "\n  AND ".join(where_clauses)
 
     sql = (
-        f"SELECT {_DECK_RESULT_COLS} "
+        f"SELECT COUNT(*) "
         f"FROM deck_view dv "
-        f"WHERE {where_sql} "
-        f"ORDER BY dv.user_id ASC "
-        f"LIMIT {_DECK_PAGE_SIZE}"
+        f"WHERE {where_sql}"
     )
 
     return sql, tuple(params)
@@ -506,33 +640,45 @@ def _handle_post_match_search(event: dict, user_id: str, user_sex: str) -> dict:
 
 def _handle_get_match_deck(event: dict, user_id: str, user_sex: str) -> dict:
     """
-    GET /v1/match/deck — swipe-deck with cursor pagination.
+    GET /v1/match/deck — swipe-deck with deterministic shuffle + endless loop.
 
     Query parameters:
-        cursor  (optional) — UUID string; returns rows after this user_id.
+        cursor  (optional) — base64-encoded JSON {"hour_bucket": int, "offset": int}.
+                             Absent on the first request; each response includes a
+                             next_cursor the client passes on the next call.
         filters (optional) — URL-encoded JSON; same structure as search body.
                              When present, hard filters are applied before
                              pagination.
 
+    Shuffle + pagination model (story 15.F1.3):
+      - hour_bucket = floor(now_epoch / 3600): changes once per hour.
+      - ORDER BY md5(user_id || dv.user_id || hour_bucket) produces a stable,
+        deterministic per-requester-per-hour shuffle.
+      - OFFSET skips rows already delivered. The cursor carries (hour_bucket,
+        offset) so the ORDER BY is reproducible across calls.
+      - When offset >= pool_size (all candidates delivered for this hour),
+        the cursor advances to (hour_bucket + 1, 0) so the next call begins
+        a fresh reshuffled pass through the same pool.
+      - Returns [] ONLY when pool_size is literally zero (no eligible
+        opposite-sex verified candidates).
+
     Steps:
       1. Parse optional query parameters (cursor, filters).
-      2. Validate filters if present — reuses _validate_search_body via
-         _parse_deck_filters.
-      3. Open DB connection (cached across warm invocations).
-      4. Inside rls_context: execute deck SQL against deck_view dv.
-         The opposite-sex WHERE clause references app.requesting_user_sex GUC,
-         which rls_context sets via SET LOCAL — this is the ONLY enforcement
-         of opposite-sex visibility on the deck path (RLS does not propagate
-         through materialized views).
-      5. Build response with next_cursor = last user_id when batch is full,
-         or null when fewer than _DECK_PAGE_SIZE rows returned.
+      2. Validate filters if present.
+      3. Decode cursor → (hour_bucket, offset). If absent or invalid, derive
+         hour_bucket from the current wall-clock time and start at offset=0.
+         When the decoded offset >= pool_size from the previous call, advance
+         to (hour_bucket + 1, 0).
+      4. Open DB connection (cached across warm invocations).
+      5. Inside rls_context: a) run COUNT to get pool_size; b) fetch the page.
+      6. Build next_cursor using the new offset; advance hour_bucket if needed.
 
     Response shape:
-        {"results": [...], "next_cursor": "<uuid-or-null>"}
+        {"results": [...], "next_cursor": "<base64-cursor-or-null>"}
     """
     # -- Step 1: parse query parameters --
     qsp: dict = event.get("queryStringParameters") or {}
-    cursor: str | None = qsp.get("cursor")
+    cursor_raw: str | None = qsp.get("cursor")
     filters_raw: str | None = qsp.get("filters")
 
     # -- Step 2: validate filters if supplied --
@@ -542,19 +688,68 @@ def _handle_get_match_deck(event: dict, user_id: str, user_sex: str) -> dict:
         if parse_error:
             return _json_response(400, {"error": parse_error})
 
-    # -- Step 3: get DB connection --
+    # -- Step 3: determine (hour_bucket, offset) --
+    # The client sends back the cursor from the previous response.
+    # If absent or malformed, start a fresh session at the current hour.
+    # If the cursor's offset == pool_size (signalling exhaustion), we advance
+    # to the next hour_bucket so the pool reshuffles.
+    current_hour_bucket: int = _compute_hour_bucket(time.time())
+
+    if cursor_raw is not None:
+        decoded = _decode_deck_cursor(cursor_raw)
+        if decoded is not None:
+            cursor_hour_bucket, cursor_offset = decoded
+            # cursor_offset >= pool_size signals exhaustion from the previous
+            # response. Advance to the next hour_bucket and reset offset.
+            # We detect exhaustion here rather than on the previous response
+            # because the pool_size is freshest at request time.
+            # NOTE: pool_size comparison happens after the COUNT query below;
+            # for the advancement check we use the cursor_offset directly since
+            # the previous page already set it to pool_size on exhaustion.
+            hour_bucket = cursor_hour_bucket
+            offset = cursor_offset
+        else:
+            # Malformed cursor — start fresh
+            hour_bucket = current_hour_bucket
+            offset = 0
+    else:
+        hour_bucket = current_hour_bucket
+        offset = 0
+
+    # -- Step 4: get DB connection --
     conn = _get_conn()
 
-    # -- Step 4: run inside RLS context --
+    # -- Step 5: run inside RLS context — COUNT then fetch --
+    count_sql, count_params = _build_deck_count_sql(user_id=user_id, filters=filters)
     sql, params = _build_deck_sql(
         user_id=user_id,
         user_sex=user_sex,
-        cursor=cursor,
+        hour_bucket=hour_bucket,
+        offset=offset,
         filters=filters,
     )
 
     try:
         with knotify_db.rls_context(conn, user_id, user_sex):
+            # 5a: pool size (drives cursor-advance decision)
+            with conn.cursor() as cur:
+                cur.execute(count_sql, count_params)
+                pool_size: int = cur.fetchone()[0]
+
+            # 5b: advance hour_bucket if the incoming offset signals exhaustion
+            if offset >= pool_size and pool_size > 0:
+                hour_bucket += 1
+                offset = 0
+                # Rebuild the page SQL with the advanced hour_bucket
+                sql, params = _build_deck_sql(
+                    user_id=user_id,
+                    user_sex=user_sex,
+                    hour_bucket=hour_bucket,
+                    offset=offset,
+                    filters=filters,
+                )
+
+            # 5c: fetch the page
             with conn.cursor() as cur:
                 cur.execute(sql, params)
                 rows = cur.fetchall()
@@ -566,20 +761,31 @@ def _handle_get_match_deck(event: dict, user_id: str, user_sex: str) -> dict:
         _conn = None
         raise
 
-    # -- Step 5: build response with next_cursor --
+    # -- Step 6: build next_cursor --
     results = [_row_to_dict(row, description) for row in rows]
-    next_cursor: str | None = (
-        results[-1]["user_id"] if len(results) >= _DECK_PAGE_SIZE else None
-    )
+
+    if pool_size == 0:
+        # Globally zero eligible pool — return [] with no cursor.
+        next_cursor: str | None = None
+    else:
+        # Advance offset by the number of rows delivered.
+        new_offset = offset + len(results)
+        # If new_offset >= pool_size, the client will trigger the next
+        # hour_bucket advance on the FOLLOWING request (we pass the
+        # exhaustion signal as offset == pool_size in the cursor).
+        if new_offset >= pool_size:
+            new_offset = pool_size  # pin to pool_size as the exhaustion signal
+        next_cursor = _encode_deck_cursor(hour_bucket, new_offset)
 
     logger.info(
         "match_deck_complete",
         extra={
             "user_id": user_id,
             "result_count": len(results),
-            "cursor": cursor,
+            "pool_size": pool_size,
+            "hour_bucket": hour_bucket,
+            "offset": offset,
             "has_filters": filters is not None,
-            "next_cursor": next_cursor,
         },
     )
 
