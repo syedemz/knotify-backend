@@ -458,7 +458,7 @@ def _write_notification_received(
     SK  created_at_notification_id  = "<ISO8601>#<uuid_hex>"
         notification_id             = <uuid_hex>
         type                        = 'friend_request_received'
-        payload                     = JSON string {"request_id": ..., "from_user_id": ...}
+        payload                     = JSON string {"request_id": ..., "from_user_id": ..., "from_first_name": ...}
         sender_user_id              = requester_id
         sender_name                 = requester_first_name
         read                        = False
@@ -484,7 +484,11 @@ def _write_notification_received(
     sk = f"{now_iso}#{notif_id}"
 
     payload_str = json.dumps(
-        {"request_id": request_id, "from_user_id": requester_id}
+        {
+            "request_id": request_id,
+            "from_user_id": requester_id,
+            "from_first_name": requester_first_name,
+        }
     )
 
     try:
@@ -540,7 +544,7 @@ def _write_notification_accepted(
     SK  created_at_notification_id  = "<ISO8601>#<uuid_hex>"
         notification_id             = <uuid_hex>
         type                        = 'friend_request_accepted'
-        payload                     = JSON string {"request_id": ..., "from_user_id": <acceptor_id>}
+        payload                     = JSON string {"from_user_id": <acceptor_id>, "from_first_name": ..., "room_id": ...}
         sender_user_id              = acceptor_id
         sender_name                 = acceptor_first_name
         read                        = False
@@ -560,7 +564,11 @@ def _write_notification_accepted(
     sk = f"{now_iso}#{notif_id}"
 
     payload_str = json.dumps(
-        {"request_id": request_id, "from_user_id": acceptor_id}
+        {
+            "from_user_id": acceptor_id,
+            "from_first_name": acceptor_first_name,
+            "room_id": chat_room_id(original_sender_id, acceptor_id),
+        }
     )
 
     try:

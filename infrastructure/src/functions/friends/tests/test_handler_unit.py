@@ -627,9 +627,17 @@ class TestPostFriendRequests:
         """
         When the INSERT raises UniqueViolation (already_pending pair), the handler
         must return HTTP 409 with {"error": "already_pending"}.
+
+        The handler calls fetchone before the INSERT (pre-flight checks). Those
+        calls must return None so the pre-flight checks pass and execution reaches
+        the INSERT where the UniqueViolation is raised.
         """
         mod = _import_handler()
         conn, cur = _make_conn()
+
+        # Pre-flight fetchone calls must return None so the already-friends and
+        # reverse-pending checks pass before the INSERT raises UniqueViolation.
+        cur.fetchone.return_value = None
 
         # Simulate UniqueViolation by patching psycopg2.errors
         import psycopg2.errors
@@ -663,12 +671,25 @@ class TestPostFriendRequests:
         """
         A valid, unblocked, non-duplicate POST /v1/friend-requests must return
         HTTP 201 with the new request row.
+
+        The handler calls fetchone 4 times in sequence:
+          (1) already-friends check   -> None
+          (2) reverse-pending check   -> None
+          (3) INSERT RETURNING        -> new request row
+          (4) first_name lookup       -> ("Alice",)
+        Using side_effect prevents the INSERT row from triggering the pre-flight
+        checks (which previously caused a spurious 409 already_friends response).
         """
         mod = _import_handler()
         conn, cur = _make_conn()
 
         new_req_id = str(uuid.uuid4())
-        cur.fetchone.return_value = (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01")
+        cur.fetchone.side_effect = [
+            None,                                                       # (1) not yet friends
+            None,                                                       # (2) no reverse pending
+            (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01"),   # (3) INSERT RETURNING
+            ("Alice",),                                                 # (4) first_name lookup
+        ]
         cur.description = [
             ("request_id",), ("from_user_id",), ("to_user_id",), ("status",), ("created_at",),
         ]
@@ -1283,7 +1304,14 @@ class TestRouteDispatch:
         mod = _import_handler()
         conn, cur = _make_conn()
         new_req_id = str(uuid.uuid4())
-        cur.fetchone.return_value = (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01")
+        # Use side_effect so pre-flight fetchone calls return None before the
+        # INSERT RETURNING row, preventing spurious 409 responses.
+        cur.fetchone.side_effect = [
+            None,                                                       # (1) already-friends: not found
+            None,                                                       # (2) reverse-pending: not found
+            (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01"),   # (3) INSERT RETURNING
+            ("Alice",),                                                 # (4) first_name lookup
+        ]
         cur.description = [
             ("request_id",), ("from_user_id",), ("to_user_id",), ("status",), ("created_at",),
         ]
