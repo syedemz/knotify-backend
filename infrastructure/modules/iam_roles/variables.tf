@@ -157,3 +157,35 @@ variable "supabase_master_user_secret_arn" {
   type        = string
   default     = ""
 }
+
+# ---------------------------------------------------------------------------
+# Story 15.F1.5 — uploads_writer IAM role S3 scoping
+# ---------------------------------------------------------------------------
+
+variable "male_photo_bucket_arn" {
+  description = "ARN of the male photo S3 bucket. Used to scope uploads_writer role's s3:PutObject permission (story 15.F1.5). Pass module.s3.male_bucket_arn from each environment root module."
+  type        = string
+  default     = ""
+}
+
+variable "female_photo_bucket_arn" {
+  description = "ARN of the female photo S3 bucket. Used to scope uploads_writer role's s3:PutObject permission (story 15.F1.5). Pass module.s3.female_bucket_arn from each environment root module."
+  type        = string
+  default     = ""
+}
+
+# ---------------------------------------------------------------------------
+# Story 15.F1.6 — uploads_writer CloudFront signing key access
+# ---------------------------------------------------------------------------
+
+variable "male_cf_signing_key_secret_arn" {
+  description = "ARN of the Secrets Manager secret containing the RSA private key for the male CloudFront distribution (story 15.F1.6). Pass module.photos_cloudfront.male_cf_signing_key_secret_name as the ARN suffix or the full ARN from the secret."
+  type        = string
+  default     = ""
+}
+
+variable "female_cf_signing_key_secret_arn" {
+  description = "ARN of the Secrets Manager secret containing the RSA private key for the female CloudFront distribution (story 15.F1.6). Pass module.photos_cloudfront.female_cf_signing_key_secret_name as the ARN suffix or the full ARN from the secret."
+  type        = string
+  default     = ""
+}

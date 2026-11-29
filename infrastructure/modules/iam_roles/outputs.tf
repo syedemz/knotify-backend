@@ -44,5 +44,11 @@ output "role_arns" {
     deletion_initiator = aws_iam_role.deletion_initiator.arn
     # Story 9.12 — hard_delete_user_chat_messages IAM role (DynamoDB Query/DeleteItem on ChatMessages)
     hard_delete_user_chat_messages = aws_iam_role.hard_delete_user_chat_messages.arn
+    # Story 15.F1.5 — uploads_writer IAM role (S3 PutObject presign + DB sex lookup)
+    uploads_writer = aws_iam_role.uploads_writer.arn
+    # Story 15.F2.2 — notifications_reader IAM role (DynamoDB Query + UpdateItem on Notifications)
+    notifications_reader = aws_iam_role.notifications_reader.arn
+    # Story 15.F4.3 — can_request_reader IAM role (Postgres read-only via app_user credential)
+    can_request_reader = aws_iam_role.can_request_reader.arn
   }
 }

@@ -1,9 +1,11 @@
 """
 knotify-profile Lambda handler.
 
-Implements four HTTP API Gateway v2 routes:
+Implements six HTTP API Gateway v2 routes:
   GET  /v1/profile/me              — own full profile (all fields, RLS own-row exception)
   PATCH /v1/profile/me             — update own profile with immutable-field semantics
+  GET  /v1/profile/filters         — return the caller's three filter columns
+  PATCH /v1/profile/filters        — replace (not merge) the caller's three filter columns
   GET  /v1/profiles?username=...   — case-insensitive username search, deck-view fields
   GET  /v1/profiles/{userId}       — look up any profile by ID, deck-view fields only
 
@@ -35,25 +37,47 @@ Design notes:
     current_residence_city, current_residence_country, first_name, job_title,
     last_name, photo_url, profile_complete_verified, resident_country_code, sex,
     username. Does NOT include email, phone_number, or family fields.
+  - Story 15.F8.2: PATCH also accepts selfie_key and profile_image_keys.
+      Validation order:
+        1. Prefix ownership check (pure, no I/O):
+             selfie_key        → must start with <sha256(user_id)>/Selfie/
+             profile_image_keys[*] → must start with <sha256(user_id)>/ProfileImages/
+           Mismatch → 403 { code: 'invalid_key_ownership' }
+        2. S3 headObject existence check per key (uses the bucket chosen by the
+           user's sex from the JWT claim, same sex→bucket mapping as the uploads Lambda):
+           Missing key → 400 { code: 'key_not_uploaded' }
+      Keys are stored as raw S3 object keys — NOT URLs. The gallery read endpoint
+      (future phase) is responsible for generating signed CloudFront URLs on read.
 
 Dependencies (Lambda layers):
-  - knotify_obs: init_logger, with_edge_secret
-  - knotify_db:  get_connection, rls_context
-  - boto3: cognito-idp client and lambda client (used only on profile-completion flip)
+  - knotify_obs: init_logger, with_edge_secret, reference_enums
+  - knotify_db:  get_connection, rls_context, encode_prefs
+  - boto3: cognito-idp client, lambda client, and s3 client
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 from typing import Any
 
 import boto3
+import botocore.exceptions
 import knotify_db
 import psycopg2.extras
 from knotify_db import encode_prefs
 from knotify_obs import init_logger, with_edge_secret
+from knotify_obs.reference_enums import (
+    ALLOWED_COUNTRIES,
+    ALLOWED_DISTRICTS,
+    ALLOWED_EDUCATION_LEVELS,
+    ALLOWED_MARITAL_STATUSES,
+    ALLOWED_PROFESSIONAL_CATEGORIES,
+    ALLOWED_RELIGIONS,
+    ALLOWED_SECTS,
+)
 
 # ---------------------------------------------------------------------------
 # Module-level singletons (cold-start optimization)
@@ -65,8 +89,16 @@ _DB_SECRET_NAME: str = os.environ.get("DB_SECRET_NAME", "")
 _USER_POOL_ID: str = os.environ.get("USER_POOL_ID", "")
 _REFRESH_LAMBDA_ARN: str = os.environ.get("REFRESH_LAMBDA_ARN", "")
 
+# S3 bucket names for the two sex-partitioned photo buckets.
+# Same env-var names as the uploads Lambda (story 15.F1.5) so the profile
+# Lambda can share the same Lambda environment configuration.
+_MALE_BUCKET_NAME: str = os.environ.get("MALE_BUCKET_NAME", "")
+_FEMALE_BUCKET_NAME: str = os.environ.get("FEMALE_BUCKET_NAME", "")
+
 # Module-level connection (reused across warm invocations)
 _conn = None
+# Module-level S3 client (reused across warm invocations)
+_s3_client = None
 
 
 def _get_conn():
@@ -83,12 +115,53 @@ def _get_conn():
     return _conn
 
 
+def _get_s3_client():
+    """
+    Return a (possibly cached) boto3 S3 client.
+
+    Extracted so unit tests can patch at the module level.
+    """
+    global _s3_client
+    if _s3_client is None:
+        _s3_client = boto3.client("s3")
+    return _s3_client
+
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
-# Immutable-after-set fields per architecture §5.7
-_IMMUTABLE_FIELDS = frozenset({"first_name", "last_name", "sex", "birthday", "religion", "subsect"})
+# Canonical set of fields that can NEVER be changed once set.
+# Story 15.F7.1: expanded from the original 6-field internal set to the full
+# 20-field public constant.  Any PATCH body key in this set whose value
+# differs from the current DB value returns 400 { code: 'immutable_field', field: '<name>' }.
+# Echoing the same value is silently accepted (idempotent PATCH echo).
+IMMUTABLE_PROFILE_FIELDS = frozenset({
+    "user_id",
+    "email",
+    "username",
+    "first_name",
+    "last_name",
+    "sex",
+    "birthday",
+    "religion",
+    "subsect",
+    "fathers_name",
+    "mothers_name",
+    "college_name",
+    "higher_secondary",
+    "high_school",
+    "higher_secondary_passing_year",
+    "high_school_passing_year",
+    "profile_complete_verified",
+    "created_at",
+    "updated_at",
+    "deleted_at",
+    "age",
+})
+
+# Internal alias kept for backward-compat with any callers that use _IMMUTABLE_FIELDS.
+_IMMUTABLE_FIELDS = IMMUTABLE_PROFILE_FIELDS
 
 # Fields required for profile_complete_verified = true (story 7.0b — widened to 34).
 # Must match the CHECK constraint in migration 0012 exactly (flat IS NOT NULL, no
@@ -138,14 +211,16 @@ _REQUIRED_FOR_COMPLETION = frozenset({
     "relation",
 })
 
-# Mutable fields accepted by PATCH (excludes identity, system, immutable, and
-# read-only computed columns like age)
+# Mutable fields accepted by PATCH (excludes identity, system, and all
+# IMMUTABLE_PROFILE_FIELDS — particularly the fields expanded in story 15.F7.1:
+# fathers_name, mothers_name, college_name, higher_secondary, high_school,
+# higher_secondary_passing_year, high_school_passing_year, username, age).
+# Read-only computed columns (age) are also excluded here.
+# Story 15.F8.2 adds selfie_key and profile_image_keys (editable, not immutable).
 _MUTABLE_FIELDS = frozenset({
-    "username",
     "phone_number",
     "chosen_profile_avatar",
     "photo_url",
-    "college_name",
     "current_residence_city",
     "current_residence_country",
     "resident_country_code",
@@ -156,20 +231,14 @@ _MUTABLE_FIELDS = frozenset({
     "family_residence_address",
     "father_retired",
     "fathers_job",
-    "fathers_name",
     "graduation_year",
     "has_children",
-    "higher_secondary",
-    "higher_secondary_passing_year",
     "highest_degree",
-    "high_school",
-    "high_school_passing_year",
     "job_title",
     "marital_status",
     "marriage_time",
     "mother_retired",
     "mothers_job",
-    "mothers_name",
     "move_abroad",
     "office_address",
     "partners_religious_level",
@@ -178,10 +247,17 @@ _MUTABLE_FIELDS = frozenset({
     "religious_level",
     "salary_range",
     "preferences",
+    # Story 15.F8.2 — S3 image keys (not immutable; validated separately)
+    "selfie_key",
+    "profile_image_keys",
 })
 
-# All fields accepted by PATCH = mutable + immutable-after-set
-_ALL_PATCH_FIELDS = _MUTABLE_FIELDS | _IMMUTABLE_FIELDS
+# All fields accepted by PATCH = mutable + all immutable-profile fields that
+# a client may legitimately send (echoing current values is accepted).
+# IMMUTABLE_PROFILE_FIELDS includes system cols (created_at, updated_at, deleted_at)
+# that are never sent by clients; having them in the union is harmless — they will
+# simply never appear in a real PATCH body.
+_ALL_PATCH_FIELDS = _MUTABLE_FIELDS | IMMUTABLE_PROFILE_FIELDS
 
 # Deck-view field set — returned by GET /v1/profiles/* (not own profile)
 _DECK_VIEW_FIELDS = frozenset({
@@ -201,6 +277,7 @@ _DECK_VIEW_FIELDS = frozenset({
 })
 
 # SQL for the own-profile SELECT (full row, RLS own-row exception applies)
+# Story 15.F8.2: added selfie_key and profile_image_keys columns.
 _SELECT_OWN_PROFILE_SQL = """
 SELECT
     user_id, first_name, last_name, sex, birthday, religion, subsect,
@@ -213,13 +290,15 @@ SELECT
     high_school_passing_year, marital_status, marriage_time, mother_retired,
     mothers_job, mothers_name, move_abroad, office_address,
     partners_religious_level, college_name, professional_category, relation,
-    religious_level, salary_range, preferences, age, email, phone_number
+    religious_level, salary_range, preferences, age, email, phone_number,
+    selfie_key, profile_image_keys
 FROM users
 WHERE user_id = %s::uuid
   AND deleted_at IS NULL
 """
 
 # SQL for the PATCH — fetch current values first (same txn)
+# Story 15.F8.2: added selfie_key and profile_image_keys columns.
 _SELECT_FOR_UPDATE_SQL = """
 SELECT
     user_id, first_name, last_name, sex, birthday, religion, subsect,
@@ -232,7 +311,8 @@ SELECT
     high_school_passing_year, marital_status, marriage_time, mother_retired,
     mothers_job, mothers_name, move_abroad, office_address,
     partners_religious_level, college_name, professional_category, relation,
-    religious_level, salary_range, preferences, age, email, phone_number
+    religious_level, salary_range, preferences, age, email, phone_number,
+    selfie_key, profile_image_keys
 FROM users
 WHERE user_id = %s::uuid
   AND deleted_at IS NULL
@@ -264,9 +344,105 @@ WHERE lower(username) = lower(%s)
   AND profile_complete_verified = true
 """
 
+# SQL for GET /v1/profile/filters — returns the three filter columns only.
+_SELECT_FILTERS_SQL = """
+SELECT
+    deck_filter_preferences,
+    inbound_profession_filter_enabled,
+    inbound_profession_filter_values
+FROM users
+WHERE user_id = %s::uuid
+  AND deleted_at IS NULL
+"""
+
+# SQL for PATCH /v1/profile/filters — replaces all three filter columns.
+# RETURNING * returns the three columns in the same order as the SELECT above
+# so the response can be built using the same description helper.
+_UPDATE_FILTERS_SQL = """
+UPDATE users
+SET
+    deck_filter_preferences = %s,
+    inbound_profession_filter_enabled = %s,
+    inbound_profession_filter_values = %s,
+    updated_at = NOW()
+WHERE user_id = %s::uuid
+  AND deleted_at IS NULL
+RETURNING
+    deck_filter_preferences,
+    inbound_profession_filter_enabled,
+    inbound_profession_filter_values
+"""
+
 # ---------------------------------------------------------------------------
 # Pure helper functions (no DB access, no I/O — fully unit-testable)
 # ---------------------------------------------------------------------------
+
+
+def _validate_filters(body: dict) -> dict | None:
+    """
+    Validate a PATCH /v1/profile/filters request body.
+
+    Checks (in this order):
+    1. age_min >= 23, age_max <= 65, age_min <= age_max.
+    2. deck_filter_preferences.professional_categories length <= 3.
+    3. inbound_profession_filter_values length <= 3.
+    4. Enum membership for every list/scalar value that maps to an allowed set.
+
+    Returns None when the body is valid.
+    Returns a dict with keys {"code", "field"} or {"code", "field", "value"}
+    when invalid.  The caller turns this into a 400 response.
+
+    Args:
+        body: The parsed request body dict (may be empty; partial patches allowed).
+    """
+    prefs: dict = body.get("deck_filter_preferences") or {}
+
+    # --- 1. age_range ---
+    age_min = prefs.get("age_min")
+    age_max = prefs.get("age_max")
+    if age_min is not None or age_max is not None:
+        # Treat a missing partner as a no-op for the cross-field check; only
+        # validate the boundary when both are present or when the single
+        # supplied value already violates its solo constraint.
+        if age_min is not None and age_min < 23:
+            return {"code": "invalid_filter", "field": "age_range"}
+        if age_max is not None and age_max > 65:
+            return {"code": "invalid_filter", "field": "age_range"}
+        if age_min is not None and age_max is not None and age_min > age_max:
+            return {"code": "invalid_filter", "field": "age_range"}
+
+    # --- 2. professional_categories count (max 3) ---
+    prof_cats: list = prefs.get("professional_categories") or []
+    if len(prof_cats) > 3:
+        return {"code": "invalid_filter", "field": "professional_categories"}
+
+    # --- 3. inbound_profession_filter_values count (max 3) ---
+    inbound_vals: list = body.get("inbound_profession_filter_values") or []
+    if len(inbound_vals) > 3:
+        return {"code": "invalid_filter", "field": "inbound_profession_filter_values"}
+
+    # --- 4. Enum membership ---
+    _enum_checks: list[tuple[str, list, frozenset]] = [
+        ("religions",             prefs.get("religions") or [],           ALLOWED_RELIGIONS),
+        ("sects",                 prefs.get("sects") or [],               ALLOWED_SECTS),
+        ("countries",             prefs.get("countries") or [],           ALLOWED_COUNTRIES),
+        ("districts",             prefs.get("districts") or [],           ALLOWED_DISTRICTS),
+        ("marital_statuses",      prefs.get("marital_statuses") or [],    ALLOWED_MARITAL_STATUSES),
+        ("professional_categories", prof_cats,                            ALLOWED_PROFESSIONAL_CATEGORIES),
+        ("inbound_profession_filter_values", inbound_vals,                ALLOWED_PROFESSIONAL_CATEGORIES),
+    ]
+    for field_name, values, allowed in _enum_checks:
+        for val in values:
+            if val not in allowed:
+                return {"code": "invalid_filter_value", "field": field_name, "value": val}
+
+    # min_education_level is a scalar, not a list
+    edu = prefs.get("min_education_level")
+    if edu is not None and edu not in ALLOWED_EDUCATION_LEVELS:
+        return {"code": "invalid_filter_value", "field": "min_education_level", "value": edu}
+
+    return None
+
 
 def _get_user_id_and_sex(event: dict) -> tuple[str, str]:
     """
@@ -287,36 +463,41 @@ def _get_user_id_and_sex(event: dict) -> tuple[str, str]:
 
 def _check_immutable_fields(
     patch_data: dict[str, Any],
-    current_row: dict[str, Any] | tuple,
-) -> list[str]:
+    current_row: dict[str, Any],
+) -> str | None:
     """
-    Return a list of immutable field names whose values the client is trying
-    to change (i.e., field is already non-NULL in DB and new value differs).
+    Return the name of the first immutable field that the client is trying to
+    change (i.e., the field is already non-NULL in the DB and the new value
+    differs from the current value), or None if there are no violations.
+
+    Story 15.F7.1: Changed return type from list[str] to str | None so the
+    caller emits { code: 'immutable_field', field: '<name>' } (singular) on
+    the first violation.  Echoing the same value is accepted (idempotent).
 
     Args:
         patch_data:  The validated PATCH request body (field → new value).
-        current_row: The current DB row (dict or indexable sequence with
-                     string keys if dict, else keyed via description).
+        current_row: The current DB row as a dict (convert via _row_to_dict() first).
 
     Returns:
-        List of field names that are violations. Empty list = no violations.
+        The name of the first violated field, or None if no violations.
     """
     if not isinstance(current_row, dict):
         raise TypeError("current_row must be a dict; convert via _row_to_dict() first")
 
-    violations: list[str] = []
-    for field in _IMMUTABLE_FIELDS:
+    for field in IMMUTABLE_PROFILE_FIELDS:
         if field not in patch_data:
             continue
         current_val = current_row.get(field)
         if current_val is None:
+            # Field not yet set — first-time write is allowed.
             continue
         new_val = patch_data[field]
         if str(new_val) == str(current_val):
+            # Idempotent echo — same value, no violation.
             continue
-        violations.append(field)
+        return field
 
-    return violations
+    return None
 
 
 def _should_set_profile_complete(proposed_row: dict[str, Any]) -> bool:
@@ -351,6 +532,88 @@ def _json_response(status_code: int, body: Any) -> dict:
         "headers": {"Content-Type": "application/json"},
         "body": json.dumps(body, default=str),
     }
+
+
+def _pick_bucket_name(sex: str) -> str | None:
+    """
+    Map a user's sex value to the correct S3 bucket name.
+
+    Returns the bucket name for 'male' or 'female' (case-sensitive, lowercase).
+    Returns None for any other value — the caller returns 400 when this happens
+    because the user's sex claim is missing or unrecognised.
+
+    Uses the same MALE_BUCKET_NAME / FEMALE_BUCKET_NAME env vars as the uploads
+    Lambda (story 15.F1.5) so both Lambdas share the same Terraform outputs.
+
+    Note: reads env vars at call time (not from module-level globals) so that
+    test patches to os.environ are respected without reimporting the module.
+    """
+    if sex == "male":
+        return os.environ.get("MALE_BUCKET_NAME", "")
+    if sex == "female":
+        return os.environ.get("FEMALE_BUCKET_NAME", "")
+    return None
+
+
+def _validate_image_keys(
+    user_id: str,
+    selfie_key: str | None,
+    profile_image_keys: list[str],
+) -> dict | None:
+    """
+    Validate S3 key ownership by prefix check only (pure function, no I/O).
+
+    Story 15.F8.2 ownership rules:
+      - selfie_key must start with <sha256(user_id)>/Selfie/
+      - each entry in profile_image_keys must start with <sha256(user_id)>/ProfileImages/
+
+    Returns None when all keys are valid.
+    Returns {"code": "invalid_key_ownership"} when any key fails the prefix check.
+
+    Args:
+        user_id:            The authenticated user's UUID string.
+        selfie_key:         The proposed selfie S3 object key, or None (to clear).
+        profile_image_keys: List of proposed profile-image S3 object keys (may be empty).
+    """
+    user_hash = hashlib.sha256(user_id.encode()).hexdigest()
+    selfie_prefix = f"{user_hash}/Selfie/"
+    photos_prefix = f"{user_hash}/ProfileImages/"
+
+    if selfie_key is not None:
+        if not selfie_key.startswith(selfie_prefix):
+            return {"code": "invalid_key_ownership"}
+
+    for key in profile_image_keys:
+        if not key.startswith(photos_prefix):
+            return {"code": "invalid_key_ownership"}
+
+    return None
+
+
+def _check_image_keys_exist(
+    keys: list[str],
+    bucket: str,
+) -> str | None:
+    """
+    Verify each S3 object key exists in bucket by calling headObject.
+
+    Returns the first key that does not exist, or None if all keys exist.
+    Raises any non-404 botocore ClientError so the caller can let it propagate.
+
+    Args:
+        keys:   List of S3 object keys to check.
+        bucket: The S3 bucket name to check against.
+    """
+    s3 = _get_s3_client()
+    for key in keys:
+        try:
+            s3.head_object(Bucket=bucket, Key=key)
+        except botocore.exceptions.ClientError as exc:
+            error_code = exc.response["Error"]["Code"]
+            if error_code in ("404", "NoSuchKey"):
+                return key
+            raise
+    return None
 
 
 def _write_cognito_profile_complete(user_id: str, sex: str | None = None) -> None:
@@ -464,6 +727,126 @@ def _invoke_refresh_lambda() -> None:
 # Sub-handlers (each handles exactly one route)
 # ---------------------------------------------------------------------------
 
+
+def _handle_get_profile_filters(event: dict, user_id: str, user_sex: str) -> dict:
+    """
+    GET /v1/profile/filters — return the caller's three filter columns.
+
+    Returns:
+        {
+            deck_filter_preferences: {...},
+            inbound_profession_filter_enabled: bool,
+            inbound_profession_filter_values: [...],
+        }
+
+    Uses RLS context so the own-row exception applies (user can always read
+    their own row regardless of sex).
+    """
+    conn = _get_conn()
+    try:
+        with knotify_db.rls_context(conn, user_id, user_sex):
+            with conn.cursor() as cur:
+                cur.execute(_SELECT_FILTERS_SQL, (user_id,))
+                row = cur.fetchone()
+                if row is None:
+                    return _json_response(404, {"error": "not_found"})
+                result = _row_to_dict(row, cur.description)
+    except Exception:
+        conn.close()
+        global _conn
+        _conn = None
+        raise
+
+    return _json_response(200, result)
+
+
+def _handle_patch_profile_filters(event: dict, user_id: str, user_sex: str) -> dict:
+    """
+    PATCH /v1/profile/filters — replace (not merge) the caller's three filter columns.
+
+    Accepted body shape:
+        {
+            deck_filter_preferences?: {...},
+            inbound_profession_filter_enabled?: bool,
+            inbound_profession_filter_values?: [...],
+        }
+
+    All three keys are optional in the body.  Keys not present in the body keep
+    their current DB value (partial PATCH semantics — only supplied keys are updated).
+
+    Validation order per story 15.F5.2:
+      1. age_min/age_max bounds and ordering.
+      2. professional_categories count <= 3.
+      3. inbound_profession_filter_values count <= 3.
+      4. Enum membership for each list/scalar field.
+
+    Returns the updated three-column snapshot on success (200).
+    Returns 400 on any validation failure before touching the DB.
+    """
+    body_raw = event.get("body")
+    if not body_raw:
+        return _json_response(400, {"error": "missing_body"})
+
+    try:
+        body: dict = json.loads(body_raw)
+    except (json.JSONDecodeError, TypeError):
+        return _json_response(400, {"error": "invalid_json"})
+
+    if not isinstance(body, dict):
+        return _json_response(400, {"error": "body_must_be_object"})
+
+    # Validation is pure — no DB round-trip needed before checking.
+    err = _validate_filters(body)
+    if err:
+        return _json_response(400, err)
+
+    # Determine which columns to update.  Only columns present in the body
+    # are written; absent columns keep their DB value.
+    set_clauses: list[str] = []
+    set_values: list[Any] = []
+
+    if "deck_filter_preferences" in body:
+        set_clauses.append("deck_filter_preferences = %s")
+        set_values.append(psycopg2.extras.Json(body["deck_filter_preferences"] or {}))
+
+    if "inbound_profession_filter_enabled" in body:
+        set_clauses.append("inbound_profession_filter_enabled = %s")
+        set_values.append(bool(body["inbound_profession_filter_enabled"]))
+
+    if "inbound_profession_filter_values" in body:
+        set_clauses.append("inbound_profession_filter_values = %s")
+        set_values.append(body["inbound_profession_filter_values"] or [])
+
+    if not set_clauses:
+        # Empty body — nothing to do; return current state.
+        return _handle_get_profile_filters(event, user_id, user_sex)
+
+    update_sql = (
+        f"UPDATE users SET {', '.join(set_clauses)}, updated_at = NOW() "
+        f"WHERE user_id = %s::uuid AND deleted_at IS NULL "
+        f"RETURNING deck_filter_preferences, inbound_profession_filter_enabled, "
+        f"inbound_profession_filter_values"
+    )
+    set_values.append(user_id)
+
+    conn = _get_conn()
+    try:
+        with knotify_db.rls_context(conn, user_id, user_sex):
+            with conn.cursor() as cur:
+                cur.execute(update_sql, set_values)
+                row = cur.fetchone()
+                if row is None:
+                    return _json_response(404, {"error": "not_found"})
+                result = _row_to_dict(row, cur.description)
+    except Exception:
+        conn.close()
+        global _conn
+        _conn = None
+        raise
+
+    return _json_response(200, result)
+
+
 def _handle_get_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
     """
     GET /v1/profile/me — return the full profile for the authenticated user.
@@ -541,13 +924,54 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
                     return _json_response(404, {"error": "not_found"})
                 current = _row_to_dict(row, cur.description)
 
-            # Step 2: immutable-field check (Lambda 400 BEFORE DB trigger)
-            violations = _check_immutable_fields(patch_data, current)
-            if violations:
+            # Step 2: immutable-field check (Lambda 400 BEFORE DB trigger).
+            # Returns the first violating field name or None.
+            # Story 15.F7.1: response format changed to { code, field } (singular).
+            violation = _check_immutable_fields(patch_data, current)
+            if violation is not None:
                 return _json_response(
                     400,
-                    {"error": "immutable_field", "fields": sorted(violations)},
+                    {"code": "immutable_field", "field": violation},
                 )
+
+            # Step 2b: image-key ownership + existence validation (story 15.F8.2).
+            # Only runs when the PATCH body contains selfie_key or profile_image_keys.
+            if "selfie_key" in patch_data or "profile_image_keys" in patch_data:
+                selfie_key_val = patch_data.get("selfie_key")
+                photo_keys_val = patch_data.get("profile_image_keys") or []
+
+                # 2b-i: Prefix ownership check (pure, no I/O).
+                ownership_err = _validate_image_keys(
+                    user_id=user_id,
+                    selfie_key=selfie_key_val,
+                    profile_image_keys=photo_keys_val,
+                )
+                if ownership_err is not None:
+                    return _json_response(403, ownership_err)
+
+                # 2b-ii: S3 headObject existence check.
+                # The bucket is chosen by the user's sex from the JWT claim.
+                # user_sex comes from the JWT custom:user_sex claim (lowercase
+                # 'male'/'female' — set by the Cognito pre-token-generation Lambda).
+                bucket = _pick_bucket_name(user_sex)
+                if bucket is None:
+                    logger.warning(
+                        "image_key_patch_sex_unresolved",
+                        extra={"user_id": user_id, "user_sex": user_sex},
+                    )
+                    return _json_response(
+                        400,
+                        {"error": "sex_not_configured", "detail": "user sex must be male or female"},
+                    )
+
+                all_keys_to_check: list[str] = []
+                if selfie_key_val is not None:
+                    all_keys_to_check.append(selfie_key_val)
+                all_keys_to_check.extend(photo_keys_val)
+
+                missing_key = _check_image_keys_exist(all_keys_to_check, bucket)
+                if missing_key is not None:
+                    return _json_response(400, {"code": "key_not_uploaded"})
 
             # Step 3: build the proposed post-update row (for completion check)
             proposed = {**current, **patch_data}
@@ -677,6 +1101,7 @@ def _handle_get_profiles_by_id(event: dict, user_id: str, user_sex: str) -> dict
 # ---------------------------------------------------------------------------
 
 _PATH_PROFILE_ME = "/v1/profile/me"
+_PATH_PROFILE_FILTERS = "/v1/profile/filters"
 _PATH_PROFILES_PREFIX = "/v1/profiles"
 _PROFILE_ID_RE = re.compile(r"^/v1/profiles/([0-9a-fA-F-]{36})$")
 
@@ -688,6 +1113,8 @@ def _dispatch(event: dict, user_id: str, user_sex: str) -> dict:
     Routes:
       GET  /v1/profile/me              → _handle_get_profile_me
       PATCH /v1/profile/me             → _handle_patch_profile_me
+      GET  /v1/profile/filters         → _handle_get_profile_filters
+      PATCH /v1/profile/filters        → _handle_patch_profile_filters
       GET  /v1/profiles?username=...   → _handle_get_profiles_by_username
       GET  /v1/profiles/{userId}       → _handle_get_profiles_by_id
     """
@@ -700,6 +1127,12 @@ def _dispatch(event: dict, user_id: str, user_sex: str) -> dict:
 
     if method == "PATCH" and path == _PATH_PROFILE_ME:
         return _handle_patch_profile_me(event, user_id, user_sex)
+
+    if method == "GET" and path == _PATH_PROFILE_FILTERS:
+        return _handle_get_profile_filters(event, user_id, user_sex)
+
+    if method == "PATCH" and path == _PATH_PROFILE_FILTERS:
+        return _handle_patch_profile_filters(event, user_id, user_sex)
 
     # GET /v1/profiles?username=...
     if method == "GET" and path == _PATH_PROFILES_PREFIX:

@@ -28,9 +28,16 @@ Design notes:
     rls_context() manages transaction lifetime; GUCs are SET LOCAL and expire
     when the transaction ends so there is no leakage across requests.
   - Block-aware behaviour (Brainstorm B3 / Option B):
-      POST /v1/friend-requests: is_blocked() is called INSIDE the same transaction
-        as the INSERT so a concurrent block cannot race the request through. If
-        blocked → 409 {"error":"blocked"}. UniqueViolation → 409 {"error":"already_pending"}.
+      POST /v1/friend-requests: check ladder (first match wins):
+        (1) is_blocked() — 403 {"code":"blocked","message":""} (story 15.F4.2).
+        (1b) inbound-profession filter — 403 {"code":"criteria_not_met","message":""}
+             when recipient has inbound_profession_filter_enabled=TRUE and sender's
+             professional_category NOT IN inbound_profession_filter_values (story 15.F5.3).
+        (2) already-friends — 409 {"error":"already_friends"}.
+        (3) reverse-pending — 409 {"error":"reverse_pending","request_id":"..."}.
+        (4) INSERT — UniqueViolation → 409 {"error":"already_pending"}.
+      All checks run inside the same rls_context transaction so no concurrent
+      mutation can race through between a check and the INSERT.
       GET /v1/friends: block_filter() fragments embedded in the SELECT cover both
         the user_a and user_b columns so any pair with a block in either direction
         is filtered out.
@@ -295,6 +302,23 @@ FROM users
 WHERE user_id = %s::uuid
 """
 
+# F5.3: inbound-profession criteria check — one round-trip that fetches both
+# the recipient's filter settings and the sender's professional_category.
+# Parameters bind (recipient_id, sender_id).
+# Returns a row (inbound_profession_filter_enabled bool,
+#                 inbound_profession_filter_values text[],
+#                 sender_professional_category text).
+_SELECT_CRITERIA_SQL = """
+SELECT
+    r.inbound_profession_filter_enabled,
+    r.inbound_profession_filter_values,
+    s.professional_category
+FROM users r
+JOIN users s ON TRUE
+WHERE r.user_id = %s::uuid
+  AND s.user_id = %s::uuid
+"""
+
 # ---------------------------------------------------------------------------
 # Pure helper functions (no I/O — fully unit-testable)
 # ---------------------------------------------------------------------------
@@ -330,6 +354,30 @@ def _canonical_pair(id_a: str, id_b: str) -> tuple[str, str]:
     sees consistent pair ordering for both friendships and chat rooms.
     """
     return (min(id_a, id_b), max(id_a, id_b))
+
+
+def _criteria_not_met(
+    filter_enabled: bool,
+    filter_values: list,
+    sender_profession: str | None,
+) -> bool:
+    """
+    Return True when the recipient's inbound-profession filter would block the sender.
+
+    Story 15.F5.3 defense-in-depth: mirrors the same logic used by the F4.3
+    can-request preflight so a client that skips preflight still hits this gate.
+
+    Rules:
+      - If filter_enabled is False → never blocked (return False).
+      - If filter_enabled is True and filter_values is empty → always blocked
+        (all professions blocked; defensive edge case per AC F5.3-4).
+      - If filter_enabled is True and sender_profession is in filter_values → not blocked.
+      - Otherwise → blocked (return True).
+    """
+    if not filter_enabled:
+        return False
+    sender = sender_profession or ""
+    return sender not in filter_values
 
 
 # ---------------------------------------------------------------------------
@@ -458,7 +506,7 @@ def _write_notification_received(
     SK  created_at_notification_id  = "<ISO8601>#<uuid_hex>"
         notification_id             = <uuid_hex>
         type                        = 'friend_request_received'
-        payload                     = JSON string {"request_id": ..., "from_user_id": ...}
+        payload                     = JSON string {"request_id": ..., "from_user_id": ..., "from_first_name": ...}
         sender_user_id              = requester_id
         sender_name                 = requester_first_name
         read                        = False
@@ -484,7 +532,11 @@ def _write_notification_received(
     sk = f"{now_iso}#{notif_id}"
 
     payload_str = json.dumps(
-        {"request_id": request_id, "from_user_id": requester_id}
+        {
+            "request_id": request_id,
+            "from_user_id": requester_id,
+            "from_first_name": requester_first_name,
+        }
     )
 
     try:
@@ -540,7 +592,7 @@ def _write_notification_accepted(
     SK  created_at_notification_id  = "<ISO8601>#<uuid_hex>"
         notification_id             = <uuid_hex>
         type                        = 'friend_request_accepted'
-        payload                     = JSON string {"request_id": ..., "from_user_id": <acceptor_id>}
+        payload                     = JSON string {"from_user_id": <acceptor_id>, "from_first_name": ..., "room_id": ...}
         sender_user_id              = acceptor_id
         sender_name                 = acceptor_first_name
         read                        = False
@@ -560,7 +612,11 @@ def _write_notification_accepted(
     sk = f"{now_iso}#{notif_id}"
 
     payload_str = json.dumps(
-        {"request_id": request_id, "from_user_id": acceptor_id}
+        {
+            "from_user_id": acceptor_id,
+            "from_first_name": acceptor_first_name,
+            "room_id": chat_room_id(original_sender_id, acceptor_id),
+        }
     )
 
     try:
@@ -755,7 +811,12 @@ def _handle_post_friend_requests(event: dict, user_id: str, user_sex: str) -> di
         (1) is_blocked(conn, requester, target) — blocked takes first priority so
               a blocker's state is not leaked by a different error code appearing
               earlier →
-            if blocked → ROLLBACK → 409 {"error": "blocked"}
+            if blocked → ROLLBACK → 403 {"code": "blocked", "message": ""}
+        (1b) _SELECT_CRITERIA_SQL(target, requester) — story 15.F5.3 defense-in-depth:
+              recipient's inbound-profession filter. Runs after block check (blocked
+              takes priority) and before already-friends (we do not reveal relationship
+              state to a filtered sender) →
+            if criteria_not_met → ROLLBACK → 403 {"code": "criteria_not_met", "message": ""}
         (2) _SELECT_FRIENDSHIP_SQL(canonical_pair) — already-friends check runs
               second so the caller sees "already friends" rather than "you already
               requested" when both are true after an accept-then-request race →
@@ -813,8 +874,26 @@ def _handle_post_friend_requests(event: dict, user_id: str, user_sex: str) -> di
         with knotify_db.rls_context(conn, requester_id, user_sex):
             # (1) Block check — first so a blocker's state is not leaked by a
             #     different error code appearing earlier.
+            #     Story 15.F4.2: returns 403 with opaque body {code,message} so
+            #     neither direction of the block is revealed to the caller.
             if is_blocked(conn, requester_id, target_user_id):
-                return _json_response(409, {"error": "blocked"})
+                return _json_response(403, {"code": "blocked", "message": ""})
+
+            # (1b) Inbound-profession filter — story 15.F5.3 defense-in-depth.
+            #      Mirrors the F4.3 preflight check so a client that skips
+            #      preflight still hits this gate.  Runs AFTER the block check
+            #      (blocked takes priority per AC ladder) and BEFORE
+            #      already_friends (we do not reveal relationship state to a
+            #      sender the recipient has filtered out).
+            #      One round-trip: fetches both recipient filter columns and
+            #      sender professional_category together.
+            with conn.cursor() as cur:
+                cur.execute(_SELECT_CRITERIA_SQL, (target_user_id, requester_id))
+                criteria_row = cur.fetchone()
+            if criteria_row is not None:
+                _filter_enabled, _filter_values, _sender_profession = criteria_row
+                if _criteria_not_met(_filter_enabled, _filter_values or [], _sender_profession):
+                    return _json_response(403, {"code": "criteria_not_met", "message": ""})
 
             # (2) Already-friends check — second so "already friends" takes
             #     precedence over "you already requested" when both are true

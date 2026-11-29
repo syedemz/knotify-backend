@@ -49,6 +49,7 @@ from knotify_obs._chat_room_id import chat_room_id
 from knotify_obs._blocks import block_filter, is_blocked
 from knotify_obs._profile_complete import require_profile_complete
 from knotify_obs._profile_complete_appsync import require_profile_complete_appsync
+from knotify_obs._sign_url import sign_photo_url
 
 __all__ = [
     "init_logger",
@@ -62,4 +63,5 @@ __all__ = [
     "is_blocked",
     "require_profile_complete",
     "require_profile_complete_appsync",
+    "sign_photo_url",
 ]

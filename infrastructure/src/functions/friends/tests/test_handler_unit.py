@@ -534,10 +534,14 @@ class TestPostFriendRequests:
 
         assert response["statusCode"] == 400
 
-    def test_given_blocked_pair_when_post_then_returns_409_blocked(self):
+    def test_given_blocked_pair_when_post_then_returns_403_code_blocked(self):
         """
         When is_blocked() returns True, POST /v1/friend-requests must return
-        HTTP 409 with {"error": "blocked"} and NOT insert any row.
+        HTTP 403 with {"code": "blocked", "message": ""} and NOT insert any row.
+
+        Story 15.F4.2: status changed from 409 to 403; body shape changed from
+        {"error": "blocked"} to {"code": "blocked", "message": ""} so the
+        caller cannot infer which direction caused the block (opaque body).
         """
         mod = _import_handler()
         conn, cur = _make_conn()
@@ -555,9 +559,10 @@ class TestPostFriendRequests:
         ):
             response = mod.handler(event, None)
 
-        assert response["statusCode"] == 409
+        assert response["statusCode"] == 403
         body = json.loads(response["body"])
-        assert body["error"] == "blocked"
+        assert body["code"] == "blocked"
+        assert body["message"] == ""
 
     def test_given_blocked_pair_when_post_then_no_insert_executed(self):
         """
@@ -598,9 +603,21 @@ class TestPostFriendRequests:
             captured_conn.append(c)
             return False  # not blocked — let the INSERT proceed
 
-        # Make the INSERT return a row
+        # Make the INSERT return a row.
+        # fetchone call order after story 15.F5.3 added the criteria query:
+        #   (0) criteria query        -> (False, [], None) — filter disabled, passes
+        #   (1) already-friends check -> None
+        #   (2) reverse-pending check -> None
+        #   (3) INSERT RETURNING      -> new request row
+        #   (4) first_name lookup     -> ("Alice",)
         new_req_id = str(uuid.uuid4())
-        cur.fetchone.return_value = (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01")
+        cur.fetchone.side_effect = [
+            (False, [], None),                                          # (0) criteria: disabled
+            None,                                                       # (1) already-friends: not found
+            None,                                                       # (2) reverse-pending: not found
+            (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01"),   # (3) INSERT RETURNING
+            ("Alice",),                                                 # (4) first_name lookup
+        ]
         cur.description = [
             ("request_id",), ("from_user_id",), ("to_user_id",), ("status",), ("created_at",),
         ]
@@ -627,9 +644,17 @@ class TestPostFriendRequests:
         """
         When the INSERT raises UniqueViolation (already_pending pair), the handler
         must return HTTP 409 with {"error": "already_pending"}.
+
+        The handler calls fetchone before the INSERT (pre-flight checks). Those
+        calls must return None so the pre-flight checks pass and execution reaches
+        the INSERT where the UniqueViolation is raised.
         """
         mod = _import_handler()
         conn, cur = _make_conn()
+
+        # Pre-flight fetchone calls must return None so the already-friends and
+        # reverse-pending checks pass before the INSERT raises UniqueViolation.
+        cur.fetchone.return_value = None
 
         # Simulate UniqueViolation by patching psycopg2.errors
         import psycopg2.errors
@@ -663,12 +688,28 @@ class TestPostFriendRequests:
         """
         A valid, unblocked, non-duplicate POST /v1/friend-requests must return
         HTTP 201 with the new request row.
+
+        The handler calls fetchone 5 times in sequence after story 15.F5.3
+        added the criteria query as the first DB check:
+          (0) criteria query          -> (False, [], None) — filter disabled, passes
+          (1) already-friends check   -> None
+          (2) reverse-pending check   -> None
+          (3) INSERT RETURNING        -> new request row
+          (4) first_name lookup       -> ("Alice",)
+        Using side_effect prevents the INSERT row from triggering the pre-flight
+        checks (which previously caused a spurious 409 already_friends response).
         """
         mod = _import_handler()
         conn, cur = _make_conn()
 
         new_req_id = str(uuid.uuid4())
-        cur.fetchone.return_value = (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01")
+        cur.fetchone.side_effect = [
+            (False, [], None),                                          # (0) criteria: disabled
+            None,                                                       # (1) not yet friends
+            None,                                                       # (2) no reverse pending
+            (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01"),   # (3) INSERT RETURNING
+            ("Alice",),                                                 # (4) first_name lookup
+        ]
         cur.description = [
             ("request_id",), ("from_user_id",), ("to_user_id",), ("status",), ("created_at",),
         ]
@@ -1283,7 +1324,16 @@ class TestRouteDispatch:
         mod = _import_handler()
         conn, cur = _make_conn()
         new_req_id = str(uuid.uuid4())
-        cur.fetchone.return_value = (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01")
+        # Use side_effect so pre-flight fetchone calls return None before the
+        # INSERT RETURNING row, preventing spurious 409 responses.
+        # After story 15.F5.3, the criteria query is the first fetchone call.
+        cur.fetchone.side_effect = [
+            (False, [], None),                                          # (0) criteria: disabled
+            None,                                                       # (1) already-friends: not found
+            None,                                                       # (2) reverse-pending: not found
+            (new_req_id, _USER_A, _USER_B, "pending", "2026-01-01"),   # (3) INSERT RETURNING
+            ("Alice",),                                                 # (4) first_name lookup
+        ]
         cur.description = [
             ("request_id",), ("from_user_id",), ("to_user_id",), ("status",), ("created_at",),
         ]

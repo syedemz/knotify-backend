@@ -1833,3 +1833,213 @@ resource "aws_iam_role_policy" "deletion_initiator_stepfunctions" {
   role   = aws_iam_role.deletion_initiator.name
   policy = data.aws_iam_policy_document.deletion_initiator_stepfunctions.json
 }
+
+# ===========================================================================
+# Role: uploads_writer (story 15.F1.5)
+#
+# For the knotify-uploads Lambda that generates presigned S3 PutObject URLs
+# for profile photos and selfies.
+#
+# Permissions:
+#   - VPC access (Lambda ENI attachment) — same pattern as all domain Lambdas
+#   - GetSecretValue on the app_user credential — needed to look up users.sex
+#     from Aurora before picking the target bucket
+#   - s3:PutObject on both sex-partitioned photo buckets — required so the
+#     presigned URL can be generated; the client performs the actual PUT via
+#     the presigned URL.  The ARNs are passed in from the s3 module outputs.
+#
+# Note on presigned URL signing:
+#   boto3.generate_presigned_url delegates signing to the executing IAM role.
+#   The role MUST have s3:PutObject on the target bucket or S3 will reject
+#   the signed request (even though no direct PUT occurs from Lambda).
+# ===========================================================================
+
+resource "aws_iam_role" "uploads_writer" {
+  name               = "knotify-${var.environment}-uploads-writer"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "uploads_writer_vpc_access" {
+  role       = aws_iam_role.uploads_writer.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+# GetSecretValue on the app_user credential so the Lambda can open a DB
+# connection to look up users.sex.
+data "aws_iam_policy_document" "uploads_writer_app_user_credential" {
+  statement {
+    sid    = "ReadAppUserCredential"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+    ]
+    resources = [
+      "${local.sm_arn_prefix}:secret:knotify-${var.environment}-app-user-credential-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "uploads_writer_app_user_credential" {
+  name   = "uploads-writer-app-user-credential"
+  role   = aws_iam_role.uploads_writer.name
+  policy = data.aws_iam_policy_document.uploads_writer_app_user_credential.json
+}
+
+# s3:PutObject on both sex-partitioned photo buckets.
+# Scoped to exact bucket ARNs (not "*") per least-privilege principle.
+# Default fallback patterns used in IAM unit tests (s3 module not in scope
+# for those tests) — the fallbacks validate but do not match real buckets.
+data "aws_iam_policy_document" "uploads_writer_s3_put" {
+  statement {
+    sid    = "PutObjectPhotoBuckets"
+    effect = "Allow"
+    actions = [
+      "s3:PutObject",
+    ]
+    resources = [
+      var.male_photo_bucket_arn != "" ? "${var.male_photo_bucket_arn}/*" : "arn:aws:s3:::knotify-photos-male-*/*",
+      var.female_photo_bucket_arn != "" ? "${var.female_photo_bucket_arn}/*" : "arn:aws:s3:::knotify-photos-female-*/*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "uploads_writer_s3_put" {
+  name   = "uploads-writer-s3-put"
+  role   = aws_iam_role.uploads_writer.name
+  policy = data.aws_iam_policy_document.uploads_writer_s3_put.json
+}
+
+# GetSecretValue on the CloudFront signing key secrets so any Lambda using
+# sign_photo_url (knotify_obs._sign_url) can fetch the RSA private key PEM.
+# ARN fallback patterns used in IAM unit tests (photos_cloudfront module not
+# in scope for those tests) — the fallbacks validate but do not match real secrets.
+data "aws_iam_policy_document" "uploads_writer_cf_signing_keys" {
+  statement {
+    sid    = "ReadCFSigningKeys"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+    ]
+    resources = [
+      var.male_cf_signing_key_secret_arn != "" ? var.male_cf_signing_key_secret_arn : "${local.sm_arn_prefix}:secret:knotify-*/cf-signing-key-male-*",
+      var.female_cf_signing_key_secret_arn != "" ? var.female_cf_signing_key_secret_arn : "${local.sm_arn_prefix}:secret:knotify-*/cf-signing-key-female-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "uploads_writer_cf_signing_keys" {
+  name   = "uploads-writer-cf-signing-keys"
+  role   = aws_iam_role.uploads_writer.name
+  policy = data.aws_iam_policy_document.uploads_writer_cf_signing_keys.json
+}
+
+# ===========================================================================
+# Role: notifications_reader (story 15.F2.2)
+#
+# For the knotify-notifications Lambda that serves:
+#   GET  /v1/notifications?limit=N    — newest rows for the caller
+#   POST /v1/notifications/mark-all-read — bulk set read_at on unread rows
+#
+# INSIDE the VPC: placed in private subnets with the lambda security group
+# to reach the DynamoDB VPC endpoint (consistent with push_tokens and other
+# REST Lambdas that access DynamoDB but not Aurora).
+# Shed VPC cost when use_supabase=true via the optional vpc_config variable
+# on the module (same pattern as push_tokens).
+#
+# Least-privilege DynamoDB permissions on the Notifications table only:
+#   dynamodb:Query      — GET /v1/notifications (main table, newest-first)
+#                         + mark-all-read (UnreadIndex GSI, fetch unread rows)
+#   dynamodb:UpdateItem — mark-all-read (set read_at on each unread row)
+#
+# Both actions are scoped to the Notifications table ARN.  The GSI does not
+# require a separate ARN — Query on a GSI is covered by the table ARN with
+# /index/* or by the table ARN alone (AWS will accept either; table ARN is
+# simpler and correct per IAM docs).
+# ===========================================================================
+
+resource "aws_iam_role" "notifications_reader" {
+  name               = "knotify-${var.environment}-notifications-reader"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+# VPC access — Lambda runs inside the VPC (private subnets + lambda SG)
+# to reach the DynamoDB VPC endpoint.  Consistent with push_tokens.
+resource "aws_iam_role_policy_attachment" "notifications_reader_vpc_access" {
+  role       = aws_iam_role.notifications_reader.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+# DynamoDB Query + UpdateItem on Notifications — scoped to exact table ARN.
+# Default wildcard fallback is used only in isolated IAM unit tests.
+data "aws_iam_policy_document" "notifications_reader_dynamodb" {
+  statement {
+    sid    = "NotificationsQueryAndUpdate"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+      "dynamodb:UpdateItem",
+    ]
+    resources = [
+      var.notifications_table_arn != "" ? var.notifications_table_arn : "arn:aws:dynamodb:*:*:table/Notifications",
+      # Include the UnreadIndex GSI ARN so Query on the GSI is explicitly allowed.
+      var.notifications_table_arn != "" ? "${var.notifications_table_arn}/index/UnreadIndex" : "arn:aws:dynamodb:*:*:table/Notifications/index/UnreadIndex",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "notifications_reader_dynamodb" {
+  name   = "notifications-reader-dynamodb"
+  role   = aws_iam_role.notifications_reader.name
+  policy = data.aws_iam_policy_document.notifications_reader_dynamodb.json
+}
+
+# ===========================================================================
+# Role: can_request_reader (story 15.F4.3)
+#
+# For the knotify-can-request Lambda that serves:
+#   GET /v1/users/{userId}/can-request
+#
+# Read-only preflight: runs five SELECT queries against Postgres
+# (blocks, users, friendships, friend_requests) using the app_user credential.
+# No DynamoDB, no S3, no CloudFront — Postgres read-only access only.
+#
+# INSIDE the VPC: placed in private subnets with the lambda security group
+# to reach the Postgres endpoint (Supabase pooler in dev, Aurora in prod).
+#
+# Least-privilege:
+#   secretsmanager:GetSecretValue  — app_user credential only (same wildcard
+#                                    as other Aurora-reading Lambdas)
+#   VPC execution policy           — ENI create/delete for VPC attachment
+# ===========================================================================
+
+resource "aws_iam_role" "can_request_reader" {
+  name               = "knotify-${var.environment}-can-request-reader"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+# VPC access — Lambda runs inside the VPC to reach the Postgres endpoint.
+resource "aws_iam_role_policy_attachment" "can_request_reader_vpc_access" {
+  role       = aws_iam_role.can_request_reader.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+# Allow reading the app_user credential so the Lambda can connect to Postgres.
+# Same wildcard pattern as all other Aurora/Supabase-reading Lambdas.
+data "aws_iam_policy_document" "can_request_reader_app_user_credential" {
+  statement {
+    sid    = "ReadAppUserCredential"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+    ]
+    resources = [
+      "${local.sm_arn_prefix}:secret:knotify-${var.environment}-app-user-credential-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "can_request_reader_app_user_credential" {
+  name   = "can-request-reader-app-user-credential"
+  role   = aws_iam_role.can_request_reader.name
+  policy = data.aws_iam_policy_document.can_request_reader_app_user_credential.json
+}

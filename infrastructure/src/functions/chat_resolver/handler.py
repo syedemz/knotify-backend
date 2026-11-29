@@ -759,7 +759,16 @@ def _handle_list_my_rooms(event: dict) -> list:
     )
     room_items = batch_resp.get("Responses", {}).get("ChatRooms", [])
 
-    rooms = [_decode_room(item) for item in room_items]
+    # Filter to active rooms only — deactivated rooms (blocked chat, deleted account)
+    # must not appear in the caller's room list. The status attribute is set by the
+    # blocks Lambda (_deactivate_chat_room) or the deactivate_chat_rooms Step Functions
+    # task; both write status='deactivated'. Rooms without an explicit status are
+    # treated as active (pre-schema items are always active by construction).
+    rooms = [
+        _decode_room(item)
+        for item in room_items
+        if item.get("status", {}).get("S", "active") == "active"
+    ]
 
     # 3. Sort by last_message_at descending.
     #    Rooms with no last_message_at (never received a message) sort to the end
@@ -846,6 +855,26 @@ def _handle_messages_by_chat_room(event: dict) -> dict:
     )
     if "Item" not in membership_resp:
         return _unauthorized_response(REASON_NOT_FRIENDS)
+
+    # 1b. Room status check — deactivated rooms are read-only tombstones.
+    #     The blocks Lambda sets status='deactivated' on the ChatRooms row when a
+    #     user blocks their chat partner. listMessages on a deactivated room must
+    #     return an error so the client knows the room is no longer usable.
+    #     NOTE: we fetch the room here (single GetItem), not in the query path, so
+    #     the DynamoDB read is paid once per listMessages call on deactivated rooms,
+    #     not on every paginated continuation of active rooms.
+    room_check_resp = _get_dynamodb().get_item(
+        TableName="ChatRooms",
+        Key={"room_id": {"S": room_id}},
+    )
+    room_check_item = room_check_resp.get("Item", {})
+    room_status_check: str = room_check_item.get("status", {}).get("S", "active")
+    if room_status_check != "active":
+        return {
+            "errorType": "RoomDeactivated",
+            "message": "The chat room is deactivated.",
+            "reason": REASON_ROOM_DEACTIVATED,
+        }
 
     # 2. Compute effective limit.
     #    Default: _MESSAGES_DEFAULT_LIMIT (20).

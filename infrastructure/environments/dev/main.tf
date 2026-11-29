@@ -249,6 +249,16 @@ module "iam_roles" {
   chat_room_membership_table_arn = module.dynamodb.chat_room_membership_arn
   chat_messages_table_arn        = module.dynamodb.chat_messages_arn
   notifications_table_arn        = module.dynamodb.notifications_arn
+
+  # Scope uploads_writer role's s3:PutObject to the two photo bucket ARNs (story 15.F1.5).
+  # Forward references — Terraform resolves these after module "s3" is declared below.
+  male_photo_bucket_arn   = module.s3.male_bucket_arn
+  female_photo_bucket_arn = module.s3.female_bucket_arn
+
+  # Scope uploads_writer role's secretsmanager:GetSecretValue to the CF signing key
+  # secrets (story 15.F1.6). Forward references resolved after module "photos_cloudfront".
+  male_cf_signing_key_secret_arn   = module.photos_cloudfront.male_cf_signing_key_secret_arn
+  female_cf_signing_key_secret_arn = module.photos_cloudfront.female_cf_signing_key_secret_arn
 }
 
 # ---------------------------------------------------------------------------
@@ -772,10 +782,26 @@ resource "aws_apigatewayv2_route" "get_profiles_by_id" {
   authorizer_id      = module.api_gateway.authorizer_id
 }
 
-# Lambda permission — scoped to the four profile routes' source ARNs.
-# Using a wildcard over the profile function's paths avoids having to
-# enumerate the execute-API ARN pattern for each route individually while
-# remaining tightly scoped to the profile function (not the entire API).
+# story 15.F5.2 — filter preferences endpoints
+resource "aws_apigatewayv2_route" "get_profile_filters" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/profile/filters"
+  target             = "integrations/${aws_apigatewayv2_integration.profile.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "patch_profile_filters" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "PATCH /v1/profile/filters"
+  target             = "integrations/${aws_apigatewayv2_integration.profile.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# Lambda permission — scoped to the six profile routes' source ARNs.
+# The wildcard /v1/profile* covers /v1/profile/me, /v1/profile/filters,
+# and /v1/profiles/{userId}. The route-level JWT authorizer gates access.
 resource "aws_lambda_permission" "profile_api_gateway" {
   statement_id  = "AllowProfileAPIGatewayInvoke"
   action        = "lambda:InvokeFunction"
@@ -1742,4 +1768,321 @@ resource "aws_lambda_permission" "deletion_initiator_api_gateway" {
   qualifier     = "live"
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/profile/me*"
+}
+
+# ---------------------------------------------------------------------------
+# S3 photo buckets — story 15.F1.4
+#
+# Two sex-partitioned buckets for user photo uploads (profile images and
+# selfies).  Sex partitioning is an architectural hard-cut: male users can
+# only presign into the male bucket; female users can only presign into the
+# female bucket.  Cross-sex S3 access is architecturally impossible because
+# the bucket selection is hard-coded in the uploads Lambda (story 15.F1.5).
+#
+# When use_supabase = true, the networking module is not deployed (no VPC).
+# In that case vpc_id and private_route_table_ids are left empty and the
+# S3 VPC Gateway endpoint is skipped — the buckets themselves are always
+# created.  When use_supabase = false (Aurora path, networking active), the
+# VPC Gateway endpoint and route table associations are created so that
+# VPC-resident Lambdas reach S3 without a NAT gateway.
+# ---------------------------------------------------------------------------
+
+module "s3" {
+  source = "../../modules/s3"
+
+  environment = var.environment
+
+  # Wire VPC networking only when Aurora path is active.  The uploads Lambda
+  # (story 15.F1.5) will also be VPC-resident when use_supabase=false, so
+  # the endpoint is required for it to reach S3.  With use_supabase=true the
+  # Lambda runs outside the VPC and reaches S3 over the public internet —
+  # the VPC endpoint is simply not needed.
+  #
+  # Use ternary on use_supabase rather than try(one(...), "") because
+  # one([]) returns null (not an error), so try() does not substitute the
+  # fallback — the s3 module would receive null, which Terraform evaluates
+  # as not-equal-to-"" and instantiates the endpoint with vpc_id=null.
+  vpc_id                  = var.use_supabase ? "" : one(module.networking[*].vpc_id)
+  private_route_table_ids = var.use_supabase ? [] : one(module.networking[*].private_route_table_ids)
+}
+
+# ---------------------------------------------------------------------------
+# knotify-uploads Lambda — story 15.F1.5
+#
+# Implements two routes:
+#   POST /v1/profile/photos  — presigned S3 PutObject URL for a profile image
+#   POST /v1/profile/selfie  — presigned S3 PutObject URL for a selfie
+#
+# The Lambda reads users.sex from Aurora (via the app_user credential) on each
+# request to pick which sex-partitioned bucket to presign against.  The
+# sex→bucket mapping is hard-coded in the handler; there is no bucket
+# parameter in the request body — cross-sex access is architecturally
+# impossible.
+#
+# Uses the uploads_writer IAM role (app_user credential + s3:PutObject on
+# both photo buckets).
+# EDGE_SECRET is injected so the @with_edge_secret decorator can validate
+# that all traffic arrived via CloudFront.
+# ---------------------------------------------------------------------------
+
+module "uploads" {
+  source = "../../modules/lambda"
+
+  function_name = "knotify-uploads-${var.environment}"
+  handler       = "handler.handler"
+  filename      = "${path.module}/../../../build/uploads.zip"
+
+  layers = [
+    module.observability_layer.layer_arn,
+    module.db_layer.layer_arn,
+  ]
+
+  role_arn = module.iam_roles.role_arns["uploads_writer"]
+
+  vpc_config = local.db_vpc_config
+
+  environment_variables = merge(local.db_env_vars, {
+    DB_SECRET_NAME     = "knotify-${var.environment}-app-user-credential"
+    EDGE_SECRET        = module.cloudfront.edge_secret
+    MALE_BUCKET_NAME   = module.s3.male_bucket_name
+    FEMALE_BUCKET_NAME = module.s3.female_bucket_name
+    # CloudFront signed-URL config — story 15.F1.6
+    MALE_CF_DOMAIN               = module.photos_cloudfront.male_cf_domain
+    FEMALE_CF_DOMAIN             = module.photos_cloudfront.female_cf_domain
+    MALE_CF_KEY_PAIR_ID          = module.photos_cloudfront.male_cf_key_pair_id
+    FEMALE_CF_KEY_PAIR_ID        = module.photos_cloudfront.female_cf_key_pair_id
+    MALE_CF_SIGNING_KEY_SECRET   = module.photos_cloudfront.male_cf_signing_key_secret_name
+    FEMALE_CF_SIGNING_KEY_SECRET = module.photos_cloudfront.female_cf_signing_key_secret_name
+  })
+}
+
+# ---------------------------------------------------------------------------
+# API Gateway wiring — story 15.F1.5
+#
+# One integration + two routes + one Lambda permission.
+# Both routes use JWT authorization (Cognito User Pool, same authorizer as
+# every other route in the HTTP API).
+# ---------------------------------------------------------------------------
+
+resource "aws_apigatewayv2_integration" "uploads" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.uploads.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "post_profile_photos" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/profile/photos"
+  target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "post_profile_selfie" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/profile/selfie"
+  target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_lambda_permission" "uploads_api_gateway" {
+  statement_id  = "AllowUploadsAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.uploads.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  # Scoped to all routes on this API under /v1/profile/* — the route-level JWT
+  # authorizer already gates access so wildcard source_arn within this API is safe.
+  source_arn = "${module.api_gateway.api_execution_arn}/*/*/v1/profile*"
+}
+
+# ---------------------------------------------------------------------------
+# knotify-notifications Lambda — story 15.F2.2
+#
+# Handles two routes:
+#   GET  /v1/notifications?limit=N      — newest rows for the caller (limit [1,50])
+#   POST /v1/notifications/mark-all-read — bulk set read_at on unread rows
+#
+# Reads from the existing DynamoDB Notifications table (phase 8).
+# No Postgres access, no CloudFront, no S3 — DynamoDB only.
+#
+# Uses the notifications_reader IAM role (dynamodb:Query + dynamodb:UpdateItem
+# on the Notifications table and its UnreadIndex GSI).
+#
+# Placed in the VPC (private subnets + lambda SG) to reach the DynamoDB VPC
+# endpoint, consistent with push_tokens and other REST Lambdas.
+# Shed VPC cost when use_supabase=true; local.db_vpc_config is null in that
+# case and the Lambda reaches DynamoDB via the public endpoint.
+# ---------------------------------------------------------------------------
+
+module "notifications_reader" {
+  source = "../../modules/notifications_reader"
+
+  function_name = "knotify-notifications-${var.environment}"
+  filename      = "${path.module}/../../../build/notifications.zip"
+  role_arn      = module.iam_roles.role_arns["notifications_reader"]
+
+  layers = [
+    module.observability_layer.layer_arn,
+  ]
+
+  # In VPC solely to reach the DynamoDB VPC endpoint (no Aurora access).
+  # Shed VPC cost when use_supabase=true; local.db_vpc_config is null in
+  # that case and notifications can reach DynamoDB via the public endpoint.
+  vpc_config = local.db_vpc_config
+
+  table_notifications_name = module.dynamodb.notifications_table_name
+}
+
+# ---------------------------------------------------------------------------
+# API Gateway wiring — story 15.F2.2
+#
+# One integration + two routes + one Lambda permission.
+# Routes use JWT authorization (Cognito User Pool, same authorizer as all
+# other routes in the HTTP API).
+#
+# Lambda permission source_arn MUST use api_execution_arn (not default_stage_arn).
+# Per hotfix #86: using default_stage_arn causes 5xx with no Lambda invocation
+# log entry because it is the management ARN, not the execute-api principal ARN.
+# ---------------------------------------------------------------------------
+
+resource "aws_apigatewayv2_integration" "notifications_reader" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.notifications_reader.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "get_notifications" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/notifications"
+  target             = "integrations/${aws_apigatewayv2_integration.notifications_reader.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "post_notifications_mark_all_read" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/notifications/mark-all-read"
+  target             = "integrations/${aws_apigatewayv2_integration.notifications_reader.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# Lambda permission — scoped to notifications routes on this API.
+# source_arn uses api_execution_arn (execute-api ARN) per hotfix #86 lesson.
+resource "aws_lambda_permission" "notifications_reader_api_gateway" {
+  statement_id  = "AllowNotificationsReaderAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.notifications_reader.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  # Scoped to all routes on this API under /v1/notifications*.
+  # The route-level JWT authorizer already gates access so wildcard
+  # source_arn within this API is safe.
+  source_arn = "${module.api_gateway.api_execution_arn}/*/*/v1/notifications*"
+}
+
+# ---------------------------------------------------------------------------
+# Photos CloudFront distributions — story 15.F1.6
+#
+# Two CloudFront distributions, one per sex-partitioned photo bucket.
+# Each distribution:
+#   - Restricts GET access via OAC (bucket policy grants only this distribution).
+#   - Requires signed URLs using RSA-2048 keypairs (key group per distribution).
+#   - Stores the RSA private key in Secrets Manager for use by sign_photo_url.
+#
+# The uploads Lambda (story 15.F1.5) already writes to these buckets; this
+# story adds the read path via CloudFront signed URLs.
+#
+# Note: the photos_cloudfront module also creates aws_s3_bucket_policy resources
+# on the two photo buckets.  These policies replace any prior public-access
+# policies and restrict GetObject to the CloudFront distribution only.
+# ---------------------------------------------------------------------------
+
+module "photos_cloudfront" {
+  source = "../../modules/photos_cloudfront"
+
+  environment = var.environment
+
+  male_bucket_name     = module.s3.male_bucket_name
+  male_bucket_arn      = module.s3.male_bucket_arn
+  male_bucket_domain   = module.s3.male_bucket_regional_domain_name
+  female_bucket_name   = module.s3.female_bucket_name
+  female_bucket_arn    = module.s3.female_bucket_arn
+  female_bucket_domain = module.s3.female_bucket_regional_domain_name
+}
+
+# ---------------------------------------------------------------------------
+# knotify-can-request Lambda — story 15.F4.3
+#
+#   GET /v1/users/{userId}/can-request
+#     Preflight check the frontend calls before sending a friend request.
+#     Runs the five-step check ladder (blocked, criteria_not_met,
+#     already_friends, request_pending, can_request: true).
+#
+# Auth: Cognito JWT authorizer (same as all other REST Lambdas).
+# DB: read-only Postgres queries via app_user credential (knotify_db layer).
+#
+# Uses the can_request_reader IAM role (story 15.F4.3: Secrets Manager
+# GetSecretValue on app_user credential only; VPC execution policy).
+#
+# Placed in the VPC (private subnets + lambda SG) to reach the Postgres
+# endpoint (Supabase pooler in dev).  Shed VPC cost when use_supabase=true
+# via local.db_vpc_config (null → no VPC attachment, public endpoint).
+# ---------------------------------------------------------------------------
+
+module "can_request" {
+  source = "../../modules/can_request"
+
+  function_name  = "knotify-can-request-${var.environment}"
+  filename       = "${path.module}/../../../build/can_request.zip"
+  role_arn       = module.iam_roles.role_arns["can_request_reader"]
+  db_secret_name = "knotify-${var.environment}-app-user-credential"
+
+  layers = [
+    module.observability_layer.layer_arn,
+    module.db_layer.layer_arn,
+  ]
+
+  # In VPC to reach the Postgres endpoint (Supabase pooler in dev).
+  # Shed VPC cost when use_supabase=true; local.db_vpc_config is null
+  # in that case and the Lambda connects via the public Supabase endpoint.
+  vpc_config = local.db_vpc_config
+}
+
+# ---------------------------------------------------------------------------
+# API Gateway wiring — story 15.F4.3
+#
+# One integration + one route + one Lambda permission.
+# Route uses JWT authorization (Cognito User Pool, same authorizer as all
+# other routes in the HTTP API).
+# ---------------------------------------------------------------------------
+
+resource "aws_apigatewayv2_integration" "can_request" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.can_request.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "get_can_request" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/users/{userId}/can-request"
+  target             = "integrations/${aws_apigatewayv2_integration.can_request.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# Lambda permission — scoped to the can-request route on this API.
+# source_arn uses api_execution_arn (execute-api ARN) per hotfix #86 lesson.
+resource "aws_lambda_permission" "can_request_api_gateway" {
+  statement_id  = "AllowCanRequestAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.can_request.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/users/*/can-request"
 }

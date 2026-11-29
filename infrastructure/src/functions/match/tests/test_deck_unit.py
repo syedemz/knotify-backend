@@ -1,5 +1,5 @@
 """
-Unit tests for GET /v1/match/deck handler (story 7.2).
+Unit tests for GET /v1/match/deck handler (story 7.2 + story 15.F1.3).
 
 These tests are fully isolated — they do NOT require a running database,
 AWS credentials, or a deployed Lambda. All external collaborators (DB
@@ -15,16 +15,15 @@ Conventions:
 Test coverage for story 7.2 (GET /v1/match/deck):
   A. _build_deck_sql — structural invariants:
        FROM deck_view dv, opposite-sex WHERE, block_filter("dv.user_id"),
-       ORDER BY user_id ASC, LIMIT 20
-  B. _build_deck_sql — cursor parameter:
-       present → WHERE dv.user_id > %s appended; absent → no cursor predicate
+       md5-based ORDER BY, LIMIT 20
+  B. _build_deck_sql — hour_bucket + offset parameters (story 15.F1.3):
+       hour_bucket and offset appear in SQL; self-exclusion still present
   C. _build_deck_sql — optional filters:
        countries, religion, age range applied when present; omitted when absent
   D. _parse_deck_filters — reuses _validate_search_body; bad JSON → error string
   E. _dispatch — GET /v1/match/deck routes to _handle_get_match_deck
-  F. _handle_get_match_deck — next_cursor:
-       20 rows returned → next_cursor = last user_id;
-       fewer than 20 → next_cursor = null
+  F. _handle_get_match_deck — next_cursor (story 15.F1.3 cursor model):
+       returns base64 cursor; pool=0 → next_cursor null
   G. _handle_get_match_deck — opposite-sex GUC is set (rls_context called
        with the requester's sex so the SET LOCAL app.requesting_user_sex
        GUC propagates to the deck query)
@@ -63,6 +62,7 @@ def _import_handler(mock_block_filter: str | None = None) -> ModuleType:
       - knotify_obs (init_logger, with_edge_secret pass-through,
                      require_profile_complete pass-through,
                      block_filter returning a mock SQL fragment)
+      - knotify_obs.reference_enums (added in story 15.F5.1)
     """
     bf_sql = mock_block_filter or "NOT EXISTS (SELECT 1 FROM blocks b WHERE ...)"
 
@@ -73,6 +73,15 @@ def _import_handler(mock_block_filter: str | None = None) -> ModuleType:
     mock_knotify_obs.block_filter.return_value = bf_sql
 
     mock_knotify_db = MagicMock()
+
+    mock_reference_enums = MagicMock()
+    mock_reference_enums.EDUCATION_LEVEL_ORDINALS = {
+        "Elementary School Level":        1,
+        "High School (10th)":             2,
+        "Higher Secondary School (12th)": 3,
+        "Graduate And Above":             4,
+        "Medical Doctor / PHD":           5,
+    }
 
     spec = importlib.util.spec_from_file_location(
         "match_handler_deck_" + str(id(object())),
@@ -85,6 +94,7 @@ def _import_handler(mock_block_filter: str | None = None) -> ModuleType:
         {
             "knotify_db": mock_knotify_db,
             "knotify_obs": mock_knotify_obs,
+            "knotify_obs.reference_enums": mock_reference_enums,
         },
     ):
         spec.loader.exec_module(mod)
@@ -142,27 +152,27 @@ _UUID_2 = "aaaaaaaa-0000-0000-0000-000000000002"
 # ---------------------------------------------------------------------------
 
 
-def test_given_no_cursor_no_filters_when_build_deck_sql_then_from_deck_view_dv() -> None:
-    """given no cursor and no filters, when _build_deck_sql, then SQL uses FROM deck_view dv."""
+def test_given_no_filters_when_build_deck_sql_then_from_deck_view_dv() -> None:
+    """given no filters, when _build_deck_sql, then SQL uses FROM deck_view dv."""
     mod = _import_handler()
-    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male")
+    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0)
     assert "FROM deck_view dv" in sql
 
 
-def test_given_no_cursor_no_filters_when_build_deck_sql_then_opposite_sex_where_clause() -> None:
+def test_given_no_filters_when_build_deck_sql_then_opposite_sex_where_clause() -> None:
     """
-    given no cursor and no filters,
+    given no filters,
     when _build_deck_sql,
     then SQL contains the explicit opposite-sex WHERE filter using current_setting GUC.
     RLS does NOT propagate through materialized views — this predicate is the only
     enforcement of opposite-sex visibility on the deck path.
     """
     mod = _import_handler()
-    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male")
+    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0)
     assert "dv.sex != current_setting('app.requesting_user_sex', true)" in sql
 
 
-def test_given_no_cursor_no_filters_when_build_deck_sql_then_self_excluded_from_results() -> None:
+def test_given_no_filters_when_build_deck_sql_then_self_excluded_from_results() -> None:
     """
     Regression for hotfix user-sex-jwt-propagation:
 
@@ -175,54 +185,54 @@ def test_given_no_cursor_no_filters_when_build_deck_sql_then_self_excluded_from_
     bound to the requester's user_id, regardless of GUC state.
     """
     mod = _import_handler()
-    sql, params = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male")
+    sql, params = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0)
     assert "dv.user_id != %s::uuid" in sql
     # The requester's user_id appears in params (at least once for self-exclusion;
-    # block_filter consumes two more slots as well).
+    # block_filter and md5 ORDER BY consume more slots as well).
     assert _UUID_1 in params
     assert sum(1 for p in params if p == _UUID_1) >= 1
 
 
-def test_given_no_cursor_no_filters_when_build_deck_sql_then_block_filter_dv_user_id() -> None:
+def test_given_no_filters_when_build_deck_sql_then_block_filter_dv_user_id() -> None:
     """
-    given no cursor and no filters,
+    given no filters,
     when _build_deck_sql,
     then block_filter is called with "dv.user_id" and the fragment appears in SQL.
     """
     sentinel = "NOT EXISTS (SELECT 1 FROM blocks b WHERE SENTINEL_DV)"
     mod = _import_handler(mock_block_filter=sentinel)
-    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male")
+    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0)
     mod._mock_knotify_obs.block_filter.assert_called_with("dv.user_id")
     assert sentinel in sql
 
 
-def test_given_no_cursor_no_filters_when_build_deck_sql_then_order_by_user_id_asc() -> None:
+def test_given_no_filters_when_build_deck_sql_then_order_by_md5() -> None:
     """
-    given no cursor and no filters,
-    when _build_deck_sql,
-    then SQL orders by user_id ASC.
+    given no filters,
+    when _build_deck_sql (story 15.F1.3),
+    then SQL ORDER BY is md5-based (deterministic per-requester-per-hour shuffle),
+    NOT the old ORDER BY dv.user_id ASC keyset pattern.
     """
     mod = _import_handler()
-    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male")
-    # The ORDER BY clause must reference dv.user_id ascending
+    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0)
     upper = sql.upper()
     order_idx = upper.rfind("ORDER BY")
     assert order_idx != -1
     order_clause = upper[order_idx:]
-    assert "USER_ID" in order_clause
-    assert "ASC" in order_clause
+    assert "MD5(" in order_clause
+    assert "DV.USER_ID ASC" not in order_clause
 
 
-def test_given_no_cursor_no_filters_when_build_deck_sql_then_limit_20() -> None:
-    """given no cursor and no filters, when _build_deck_sql, then SQL has LIMIT 20."""
+def test_given_no_filters_when_build_deck_sql_then_limit_20() -> None:
+    """given no filters, when _build_deck_sql, then SQL has LIMIT 20."""
     mod = _import_handler()
-    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male")
+    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0)
     assert "LIMIT 20" in sql or "limit 20" in sql.lower()
 
 
-def test_given_no_cursor_no_filters_when_build_deck_sql_then_profile_complete_not_in_where() -> None:
+def test_given_no_filters_when_build_deck_sql_then_profile_complete_not_in_where() -> None:
     """
-    given no cursor and no filters,
+    given no filters,
     when _build_deck_sql,
     then the WHERE clause does NOT contain a profile_complete_verified
     predicate (deck_view's defining query already filters on it — no
@@ -230,39 +240,37 @@ def test_given_no_cursor_no_filters_when_build_deck_sql_then_profile_complete_no
     list — it is shipped to the UI as a "verified" badge.
     """
     mod = _import_handler()
-    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male")
+    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0)
     where_clause = sql.split("WHERE", 1)[1] if "WHERE" in sql else ""
     assert "profile_complete_verified" not in where_clause
 
 
 # ---------------------------------------------------------------------------
-# Section B — _build_deck_sql cursor parameter
+# Section B — _build_deck_sql hour_bucket + offset (story 15.F1.3)
 # ---------------------------------------------------------------------------
 
 
-def test_given_cursor_present_when_build_deck_sql_then_user_id_gt_predicate_in_sql() -> None:
+def test_given_hour_bucket_and_offset_when_build_deck_sql_then_offset_in_sql() -> None:
     """
-    given a cursor UUID is provided,
+    given hour_bucket and offset,
     when _build_deck_sql,
-    then SQL contains a WHERE dv.user_id > %s::uuid predicate
-    and the cursor value is bound in the params tuple.
+    then SQL contains an OFFSET clause and offset value is in params.
     """
     mod = _import_handler()
-    cursor = _UUID_1
-    sql, params = mod._build_deck_sql(user_id=_UUID_2, user_sex="Male", cursor=cursor)
-    assert "dv.user_id > %s::uuid" in sql
-    assert cursor in params
+    sql, params = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=20)
+    assert "OFFSET" in sql.upper()
+    assert 20 in params
 
 
-def test_given_no_cursor_when_build_deck_sql_then_no_user_id_gt_predicate() -> None:
+def test_given_hour_bucket_when_build_deck_sql_then_no_uuid_keyset_predicate() -> None:
     """
-    given no cursor,
+    given the new shuffle-based pagination,
     when _build_deck_sql,
-    then SQL does NOT contain a cursor WHERE predicate.
+    then SQL does NOT contain the old 'dv.user_id > %s::uuid' keyset predicate.
     """
     mod = _import_handler()
-    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", cursor=None)
-    assert "dv.user_id > %s" not in sql
+    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0)
+    assert "dv.user_id > %s::uuid" not in sql
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +286,7 @@ def test_given_countries_filter_when_build_deck_sql_then_resident_country_code_i
     """
     mod = _import_handler()
     filters = {"countries": ["GB", "PK"], "religion": "Islam", "age_min": 20, "age_max": 35}
-    sql, params = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", filters=filters)
+    sql, params = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0, filters=filters)
     assert "resident_country_code" in sql
     assert ["GB", "PK"] in params or ("GB", "PK") in params or ["GB", "PK"] in list(params)
 
@@ -291,7 +299,7 @@ def test_given_religion_filter_when_build_deck_sql_then_religion_predicate_in_sq
     """
     mod = _import_handler()
     filters = {"countries": ["GB"], "religion": "Islam", "age_min": 20, "age_max": 35}
-    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", filters=filters)
+    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0, filters=filters)
     assert "dv.religion" in sql or "religion" in sql
 
 
@@ -303,7 +311,7 @@ def test_given_age_filter_when_build_deck_sql_then_age_predicates_in_sql() -> No
     """
     mod = _import_handler()
     filters = {"countries": ["GB"], "religion": "Islam", "age_min": 22, "age_max": 35}
-    sql, params = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", filters=filters)
+    sql, params = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0, filters=filters)
     assert "age" in sql
     assert 22 in params or "22" in str(params)
     assert 35 in params or "35" in str(params)
@@ -317,7 +325,7 @@ def test_given_no_filters_when_build_deck_sql_then_no_filter_predicates() -> Non
     resident_country_code appears in the SELECT column list — we check the WHERE portion only.
     """
     mod = _import_handler()
-    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", filters=None)
+    sql, _ = mod._build_deck_sql(user_id=_UUID_1, user_sex="Male", hour_bucket=100, offset=0, filters=None)
     # Extract the WHERE clause (everything after WHERE and before ORDER BY)
     upper = sql.upper()
     where_idx = upper.find("WHERE")
@@ -407,19 +415,25 @@ def test_given_post_match_deck_when_dispatched_then_returns_404() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _make_mock_conn_for_deck(rows: list[tuple]) -> MagicMock:
+def _make_mock_conn_for_deck(rows: list[tuple], *, pool_size: int | None = None) -> MagicMock:
     """
     Build a mock psycopg2 connection whose cursor returns the given rows.
 
     Cursor description mirrors the _DECK_RESULT_COLS column list.
     Each row must be a tuple where the first element is the user_id.
+
+    pool_size: if provided, the mock's fetchone() returns (pool_size,) for the
+               COUNT query that precedes the page fetch (story 15.F1.3).
+               Defaults to len(rows) when not specified.
+
+    Story 15.F5.1: fetchone is now called TWICE inside rls_context:
+      1st call: SELECT deck_filter_preferences → ('{}',)   (empty prefs)
+      2nd call: SELECT COUNT(*) → (pool_size,)
     """
     mock_conn = MagicMock()
     mock_conn.closed = False
 
-    mock_cur = MagicMock()
-    mock_cur.fetchall.return_value = rows
-    mock_cur.description = [
+    description = [
         ("user_id",), ("username",), ("age",), ("religion",),
         ("current_residence_country",), ("resident_country_code",),
         ("current_residence_city",), ("job_title",),
@@ -428,6 +442,17 @@ def _make_mock_conn_for_deck(rows: list[tuple]) -> MagicMock:
         ("first_name",), ("last_name",), ("profile_complete_verified",),
         ("marital_status",), ("marriage_time",),
     ]
+
+    mock_cur = MagicMock()
+    mock_cur.fetchall.return_value = rows
+    mock_cur.description = description
+    effective_pool_size = pool_size if pool_size is not None else len(rows)
+    # fetchone side_effect: 1st call returns empty prefs, 2nd returns pool size
+    mock_cur.fetchone.side_effect = [
+        ("{}",),
+        (effective_pool_size,),
+    ]
+
     mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
     mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
     return mock_conn
@@ -444,21 +469,21 @@ def _setup_mock_rls(mod: ModuleType, mock_conn: MagicMock) -> None:
     mod._mock_knotify_db.rls_context.side_effect = _mock_rls
 
 
-def test_given_full_batch_when_get_match_deck_then_next_cursor_is_last_user_id() -> None:
+def test_given_full_batch_when_get_match_deck_then_next_cursor_is_base64_encoded() -> None:
     """
-    given the DB returns exactly 20 rows,
-    when GET /v1/match/deck,
-    then next_cursor equals the last row's user_id.
+    given the DB returns exactly 20 rows with pool_size > 20,
+    when GET /v1/match/deck (story 15.F1.3 cursor model),
+    then next_cursor is a base64-encoded JSON cursor — NOT a UUID string.
     """
+    import base64 as _b64
     mod = _import_handler()
-    last_uuid = f"aaaaaaaa-0000-0000-0000-{20:012d}"
     rows = [
         (f"aaaaaaaa-0000-0000-0000-{i:012d}", f"user{i}", 25, "Islam",
          "UK", "GB", "London", "Engineer", None, None, "Female",
          f"First{i}", f"Last{i}", True, "Never Married", "4-12 months")
         for i in range(1, 21)
     ]
-    mock_conn = _make_mock_conn_for_deck(rows)
+    mock_conn = _make_mock_conn_for_deck(rows, pool_size=50)
     _setup_mock_rls(mod, mock_conn)
 
     event = _make_event("GET", "/v1/match/deck", user_sex="Male")
@@ -466,14 +491,23 @@ def test_given_full_batch_when_get_match_deck_then_next_cursor_is_last_user_id()
 
     assert response["statusCode"] == 200
     body = json.loads(response["body"])
-    assert body["next_cursor"] == last_uuid
+    next_cursor = body.get("next_cursor")
+    assert next_cursor is not None, "next_cursor must be non-null when rows remain"
+
+    # Must decode as a valid (hour_bucket, offset) pair via _decode_deck_cursor
+    decoded = mod._decode_deck_cursor(next_cursor)
+    assert decoded is not None, (
+        f"next_cursor {next_cursor!r} must decode to (hour_bucket, offset)"
+    )
+    _hb, offset = decoded
+    assert offset == 20  # 20 rows delivered
 
 
-def test_given_partial_batch_when_get_match_deck_then_next_cursor_is_null() -> None:
+def test_given_partial_batch_when_get_match_deck_then_next_cursor_signals_exhaustion() -> None:
     """
-    given the DB returns fewer than 20 rows (e.g. 5),
+    given the DB returns fewer than 20 rows (pool_size=5),
     when GET /v1/match/deck,
-    then next_cursor is null (no more pages).
+    then next_cursor encodes offset == pool_size (exhaustion signal for the next call).
     """
     mod = _import_handler()
     rows = [
@@ -482,7 +516,7 @@ def test_given_partial_batch_when_get_match_deck_then_next_cursor_is_null() -> N
          f"First{i}", f"Last{i}", True, "Never Married", "4-12 months")
         for i in range(1, 6)
     ]
-    mock_conn = _make_mock_conn_for_deck(rows)
+    mock_conn = _make_mock_conn_for_deck(rows, pool_size=5)
     _setup_mock_rls(mod, mock_conn)
 
     event = _make_event("GET", "/v1/match/deck", user_sex="Male")
@@ -490,17 +524,23 @@ def test_given_partial_batch_when_get_match_deck_then_next_cursor_is_null() -> N
 
     assert response["statusCode"] == 200
     body = json.loads(response["body"])
-    assert body["next_cursor"] is None
+    # cursor signals exhaustion (offset == pool_size), not null
+    next_cursor = body.get("next_cursor")
+    assert next_cursor is not None
+    decoded = mod._decode_deck_cursor(next_cursor)
+    assert decoded is not None
+    _hb, offset = decoded
+    assert offset == 5  # == pool_size → exhaustion signal
 
 
 def test_given_empty_deck_when_get_match_deck_then_next_cursor_is_null() -> None:
     """
-    given the DB returns zero rows,
+    given the DB returns zero rows and pool_size is 0,
     when GET /v1/match/deck,
     then next_cursor is null and results is an empty list.
     """
     mod = _import_handler()
-    mock_conn = _make_mock_conn_for_deck([])
+    mock_conn = _make_mock_conn_for_deck([], pool_size=0)
     _setup_mock_rls(mod, mock_conn)
 
     event = _make_event("GET", "/v1/match/deck", user_sex="Male")

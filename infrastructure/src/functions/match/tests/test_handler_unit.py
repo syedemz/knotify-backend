@@ -44,6 +44,14 @@ _EDGE_SECRET = "test-edge-secret-value"
 
 def _import_handler() -> ModuleType:
     """Import the match handler module fresh for each test."""
+    mock_reference_enums = MagicMock()
+    mock_reference_enums.EDUCATION_LEVEL_ORDINALS = {
+        "Elementary School Level":        1,
+        "High School (10th)":             2,
+        "Higher Secondary School (12th)": 3,
+        "Graduate And Above":             4,
+        "Medical Doctor / PHD":           5,
+    }
     spec = importlib.util.spec_from_file_location(
         "match_handler_" + str(id(object())),
         os.path.join(_HANDLER_DIR, "handler.py"),
@@ -60,6 +68,7 @@ def _import_handler() -> ModuleType:
                     init_logger=MagicMock(return_value=MagicMock()),
                     with_edge_secret=lambda f: f,  # pass-through decorator
                 ),
+                "knotify_obs.reference_enums": mock_reference_enums,
             },
         )
     ):

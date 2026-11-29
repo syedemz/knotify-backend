@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-27 (phase created from `knotify-frontend/docs/superpowers/specs/2026-11-27-phase-17-core-features-design.md`; absorbs the entirety of former phase 12 "S3 photos and uploads" which is deleted from the index)
+last_updated: 2026-11-29 (15.F8.6 done — new test_uploads_e2e.py with 4 KNOTIFY_RUN_INTEGRATION=1 gated sub-tests: male happy path (sign-up → presign → PUT → PATCH → GET + male bucket headObject), female happy path (female bucket), cross-user attack (user2 PATCHes with user1 key → 403 invalid_key_ownership), file-size enforcement (20 MiB PUT → 400/403); 4 tests collected; terraform fmt clean; last story of phase 15)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -77,12 +77,13 @@ stories:
   # ─── F1: SHARED FOUNDATIONS ───────────────────────────────────────────────
 
   - id: 15.F1.2
-    title: Filter schema migration — deck_filter_preferences JSONB + inbound-profession fields
+    title: Filter schema migration + reference_enums Python layer module
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: []
+    tracking_issue: 207
     acceptance_criteria:
-      - New Postgres migration under `db/migrations/` (next free numeric index) adds three columns to the `users` table:
+      - New Postgres migration under `infrastructure/db/migrations/` (next free numeric index after 0022) adds three columns to the `users` table:
           - `deck_filter_preferences JSONB NOT NULL DEFAULT '{}'::jsonb` — saved filter set shape per spec §4.1 F1.2.
           - `inbound_profession_filter_enabled BOOLEAN NOT NULL DEFAULT FALSE` — "only accept requests from these professions" opt-in.
           - `inbound_profession_filter_values TEXT[] NOT NULL DEFAULT '{}'::text[]` — allowlist for the opt-in gate.
@@ -90,26 +91,41 @@ stories:
       - `db-schema.json` type guard updated to include the three new columns.
       - Migration applies cleanly on dev Supabase; schema matches `db-schema.json` after apply.
       - Rollback test — a `DOWN` migration cleanly drops the three columns and the two indexes.
-    notes: "F1.2 of spec §4.1. All three fields consumed by F5.1, F5.2, F5.3, and F4.3."
+      - **NO new Postgres reference tables.** The users table already stores religion/subsect/district/education_level/marital_status/professional_category/resident_country_code as plain TEXT (no CHECK). Validation for F5.2 lives in a backend Python module (next bullet), not in new tables.
+      - New Python module `infrastructure/src/layers/obs/python/knotify_obs/reference_enums.py` (exact path confirmed by developer during dispatch — if `obs` layer path differs, use the correct existing layer that both profile and match Lambdas already import). Module exports `frozenset` constants seeded at build time from the frontend JSON files under `knotify-frontend/src/config/options/`:
+          - `ALLOWED_RELIGIONS`              ← `options/religion.json`
+          - `ALLOWED_SECTS`                  ← `options/islamicSubsect.json`
+          - `ALLOWED_DISTRICTS`              ← `options/kashmirDistricts.json`
+          - `ALLOWED_EDUCATION_LEVELS`       ← `options/educationLevel.json`
+          - `ALLOWED_MARITAL_STATUSES`       ← `options/maritalStatus.json`
+          - `ALLOWED_PROFESSIONAL_CATEGORIES`← `options/professionalCategory.json`
+          - `ALLOWED_COUNTRIES`              ← `countries.ts` (TypeScript source — extract the `iso2` field from every entry in the exported `countries` array; one frozenset of ~193 ISO 3166-1 alpha-2 codes). The seed step for this one is a tiny Python script run once during the F1.2 PR: parse the `.ts` file and emit the frozenset literal into the Python module.
+        Plus one ordinal dict: `EDUCATION_LEVEL_ORDINALS: dict[str, int]` where the value is `index + 1` of the entry in `educationLevel.json` (array order).
+      - Seed data is copied **manually once** into the Python module as literal frozensets. Not read from the frontend JSON at runtime — the backend owns its own copy. When the frontend adds a new value, the backend gets an updated copy via a follow-up PR.
+      - Unit test for the module: each constant is non-empty, each is a `frozenset`, `EDUCATION_LEVEL_ORDINALS` has the same keys as `ALLOWED_EDUCATION_LEVELS`, `ALLOWED_COUNTRIES` contains at least 190 codes.
+    notes: "F1.2 of spec §4.1. Backend enum validation uses the Python module (Option B from the brainstorm resolution), not Postgres reference tables. Consumed by F5.1, F5.2, F5.3, and F4.3."
 
   - id: 15.F1.3
-    title: Deck Lambda deterministic shuffle + seen-tracker auto-reset
+    title: Deck Lambda deterministic shuffle + hour-bucket cursor advance
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.2]
+    tracking_issue: 208
     acceptance_criteria:
-      - Extend the existing `knotify-match` / `knotify-deck` Lambda from phase 7 with server-side deterministic shuffle. Implementation note (either-or): `ORDER BY md5(user_id::text || candidate_id::text || :hour_bucket)` OR `ORDER BY random()` with a pg-level seed derived from `(user_id, hour_bucket)`. `hour_bucket = floor(extract(epoch from now()) / 3600)`.
-      - On seen-tracker exhaustion (DynamoDB or whichever existing phase-7 table tracks seen candidates per viewer), the Lambda auto-resets the tracker server-side and reshuffles with a new `hour_bucket + 1`. The endpoint never returns an empty response unless the globally-eligible pool is literally zero (handled frontend-side by phase-17 story 17.F5.7).
-      - Integration test: view 100% of a 50-candidate eligible pool, call `/v1/deck` again → the next response is non-empty and contains reshuffled candidates from the same pool.
-      - Integration test: within a single hour-bucket window, pagination order for the same viewer is stable (no re-shuffle on each call within the hour).
-      - Integration test: deliberately exhaust every candidate (block or match everyone) → `/v1/deck` returns `[]`. (This is the "pool is literally zero" path, expected rare, covered by frontend F5.7 copy.)
-    notes: "F1.3 of spec §4.1."
+      - Extend the existing `match` Lambda (`infrastructure/src/functions/match/handler.py`) with server-side deterministic shuffle on the deck-fetch path (`GET /v1/match/deck`). The shuffle lives in the SQL `ORDER BY` against `deck_view`, NOT as a materialized-view change and NOT as a new seen-tracker table.
+      - SQL shape: `ORDER BY md5(:user_id::text || deck_view.user_id::text || :hour_bucket::text)`. Both `:user_id` and `:hour_bucket` bound from the Lambda, where `hour_bucket = floor(extract(epoch from now()) / 3600)` computed in Python at request time.
+      - Pagination uses the existing phase-7 cursor model. The cursor serializes `(hour_bucket, offset)`. When the next page's offset equals the known eligible-pool size for this viewer under the current `hour_bucket`, the Lambda advances the cursor to `(hour_bucket + 1, 0)` on the NEXT request — client-visible effect is an endless reshuffled pool. The endpoint returns `[]` only when the globally-eligible pool is literally zero (handled frontend-side by phase-17 story 17.F5.7).
+      - Integration test: view 100% of a 50-candidate eligible pool via paginated `GET /v1/match/deck` calls; the next call after exhaustion returns a non-empty reshuffled page from the same pool.
+      - Integration test: within a single `hour_bucket` window, pagination order for the same viewer is stable (no re-shuffle on each call within the hour).
+      - Integration test: deliberately exhaust every candidate (block or unfriend everyone) → `GET /v1/match/deck` returns `[]`.
+    notes: "F1.3 of spec §4.1. Brainstorm resolution: Option (b) — ORDER BY in match handler SQL. No materialized-view change, no new seen-tracker table."
 
   - id: 15.F1.4
     title: Two sex-partitioned S3 buckets + VPC Gateway endpoint (ex-12.1 + ex-12.2 reshaped)
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: []
+    tracking_issue: 209
     acceptance_criteria:
       - `infrastructure/modules/s3/main.tf` creates **two** `aws_s3_bucket` resources:
           - `knotify-photos-male-${var.environment}-${random_id.suffix.hex}`
@@ -122,17 +138,18 @@ stories:
       - `aws_vpc_endpoint` for S3 (Gateway type) associated with the private subnet route tables from phase 1. Endpoint policy restricts to **both bucket ARNs** plus the Terraform state bucket if same account.
       - Module outputs: `male_bucket_name`, `male_bucket_arn`, `female_bucket_name`, `female_bucket_arn`.
       - Dev and prod root modules wire `module "s3"` and reference both bucket outputs.
-      - Integration test: a Lambda inside the private VPC subnet can list each bucket. No NAT or public route used.
+      - Integration test: use the existing `_smoke` Lambda from phase 0 (already inside the private VPC subnet) to call `list_objects_v2` on each new bucket. The test asserts both calls succeed, and that the route taken is the VPC Gateway endpoint (no NAT or public route). If `_smoke` is unsuitable, fall back to `hello` and reconfigure it to VPC-attached temporarily; the choice and reasoning are documented in the PR description.
       - `terraform validate` + `terraform plan` clean in dev and prod.
     notes: "Absorbs ex-phase-12 story 12.1 + 12.2, reshaped to two buckets per spec §4.1 F1.4."
 
   - id: 15.F1.5
     title: knotify-uploads Lambda with per-sex presigned URLs + API routes (ex-12.3 + ex-12.4 reshaped)
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.4]
+    tracking_issue: 210
     acceptance_criteria:
-      - `src/functions/uploads/` Lambda implementing two endpoints:
+      - `infrastructure/src/functions/uploads/` Lambda implementing two endpoints:
           - `POST /v1/profile/photos` — presigned URL for a profile-image upload.
           - `POST /v1/profile/selfie` — presigned URL for a selfie upload.
       - Each accepts `{ contentType: str, fileName: str }` and returns `{ uploadUrl: str, objectKey: str, expiresAt: str }`.
@@ -153,8 +170,9 @@ stories:
   - id: 15.F1.6
     title: Two CloudFront distributions + signed-URL helper (ex-12.5 reshaped)
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.4]
+    tracking_issue: 211
     acceptance_criteria:
       - Two `aws_cloudfront_distribution` resources (one per bucket), each with:
           - OAC (Origin Access Control); the bucket policy grants only this OAC.
@@ -164,73 +182,55 @@ stories:
       - **This story does NOT extend the profile PATCH handler** — that extension lives in F8.2 with the new key-not-URL storage model.
     notes: "Absorbs ex-phase-12 story 12.5 per spec §4.1 F1.6."
 
-  - id: 15.F1.7
-    title: Push-device registration table + POST /v1/push-tokens endpoint
-    agent: backenddeveloper
-    done: false
-    depends_on: []
-    acceptance_criteria:
-      - New migration creating the `push_devices` table:
-          ```sql
-          CREATE TABLE push_devices (
-            expo_push_token TEXT PRIMARY KEY,
-            user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-            platform TEXT NOT NULL CHECK (platform IN ('ios','android')),
-            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-            last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
-          );
-          CREATE INDEX idx_push_devices_user ON push_devices(user_id);
-          ```
-      - `POST /v1/push-tokens` endpoint:
-          - Request body: `{ token: str, platform: 'ios' | 'android' }`.
-          - Upsert on `expo_push_token` as PK; a repeat POST bumps `last_seen_at` to `now()`.
-          - Cognito JWT required; `user_id` from JWT `sub` claim, never from request body.
-      - `db-schema.json` type guard updated.
-      - Integration tests: first POST creates a row; repeat POST same token same user updates `last_seen_at` only; same token different user updates `user_id` (device-reassignment path — this is what happens when a signed-out device is signed into by a new account).
-      - Fan-out logic (looking up `push_devices` + dispatching to Expo) lives in F2.1, NOT here.
-    notes: "F1.7 of spec §4.1."
+  # F1.7 DELETED 2026-11-28 — already shipped in phase 8.
+  #
+  # The `push_tokens` Lambda already exists at
+  # `infrastructure/src/functions/push_tokens/handler.py` and already serves
+  # `POST /v1/push-tokens`. Storage is DynamoDB with key (user_id PK,
+  # device_id SK). Upsert semantics + JWT identity are in place. The
+  # downstream fan-out (push_fanout Lambda) is ALSO already live, consuming
+  # DynamoDB Streams from both the ChatMessages table AND the Notifications
+  # table, and pushing to Expo using a Secrets-Manager-stored credential
+  # (`knotify-prod-expo-push-credential`).
+  #
+  # What phase 15 actually needs from this area is covered by F2.1
+  # (verify/gap-fill the write sites) and F2.2 (new read endpoints). No new
+  # Postgres `push_devices` table, no new POST /v1/push-tokens endpoint.
 
   # ─── F2: EXPO NOTIFICATIONS END-TO-END ────────────────────────────────────
 
   - id: 15.F2.1
-    title: Expo push fan-out hook on existing phase-16 mutations + phase-8 chat publish
+    title: Verify friend-request mutations write to DynamoDB Notifications table (gap-fill only)
     agent: backenddeveloper
-    done: false
-    depends_on: [15.F1.7, 15.F2.2]
+    done: true
+    depends_on: []
+    tracking_issue: 212
     acceptance_criteria:
-      - Extend the following already-shipped handlers to additionally fan out to Expo's push API AFTER their primary side-effects complete (fan-out failures are non-blocking — log + CloudWatch metric only, never 500 the parent mutation):
-          - `POST /v1/friend-requests` (phase 16): fan-out `{ type: 'friend_request', from_user_id, request_id, body: "<sender_first_name> sent you a request" }` to recipient's `push_devices`.
-          - `POST /v1/friend-requests/:id/accept` (phase 16): fan-out `{ type: 'friend_request_accepted', from_user_id, room_id, body: "<accepter_first_name> accepted your request" }` to original sender.
-          - Chat `sendMessage` AppSync resolver (phase 8): after DynamoDB publish, fan-out `{ type: 'chat_message', room_id, sender_id, preview: <first 60 chars of body> }` to recipient's `push_devices`. The sender's own devices are NOT fanned out to.
-      - Each fan-out ALSO writes a row to the `notifications` table (F2.2) for the recipient. If the recipient has multiple `push_devices` rows, only one `notifications` row is written (the notification belongs to the user, not the device).
-      - Fan-out uses Expo Push API's bulk `POST /--/api/v2/push/send` endpoint (up to 100 tokens per request). For a single-recipient fan-out, that reduces to a single request with 1..N tokens.
-      - Integration tests: each of the three mutation paths produces an Expo call (jest-mocked Expo client, assert payloads) + a `notifications` table row; Expo API returning an error does NOT cause the primary mutation to 500; recipient with zero `push_devices` rows is a no-op that still writes the notifications row.
-    notes: "F2.1 of spec §4.2."
+      - **No new Expo fan-out code.** The `push_fanout` Lambda already consumes DynamoDB Streams on both the ChatMessages table AND the Notifications table, and sends to Expo. The `notifications_publisher` Lambda already consumes the same Notifications stream and publishes AppSync subscription mutations (powers the bell dropdown's real-time ping). The chat `sendMessage` resolver already writes to ChatMessages (phase 8). Nothing to build on the fan-out side.
+      - Audit phase: inspect the phase-6 `friends` Lambda (`infrastructure/src/functions/friends/handler.py`) and verify that:
+          - `POST /v1/friend-requests` writes a row to the DynamoDB Notifications table with `type='friend_request_received'`, `user_id=<recipient>`, and a payload containing `{ from_user_id, from_first_name, request_id }`. (Type name must match what `notifications_publisher` handles — it already routes `friend_request_received` to `publishNotification`.)
+          - `POST /v1/friend-requests/:id/accept` writes a row with `type='friend_request_accepted'`, `user_id=<original sender>`, and a payload containing `{ from_user_id, from_first_name, room_id }`. (`notifications_publisher` already routes this type to `_publishFriendRequestUpdated`.)
+      - If either write is missing, ADD it in this story. Use the same DynamoDB Notifications table schema already consumed downstream. If a different type name is used upstream, either align the writers OR add the new type names to the downstream router — do not fork.
+      - Integration tests: a friend-request send inserts the expected Notifications row with the right type + payload; an accept inserts its row the same way. (The downstream Expo and AppSync fan-out are already exercised by phase-8 tests; this story only asserts the WRITE happens.)
+      - Explicit NOT in scope: Expo Push API calls, AppSync publish calls, duplicate Postgres tables for notifications or push_devices.
+    notes: "F2.1 rewritten 2026-11-28. Original synchronous Expo fan-out approach was based on a stale design; phase 8 already shipped stream-driven fan-out. This story is now purely 'make sure the friends Lambda writes to the existing Notifications table'."
 
   - id: 15.F2.2
-    title: notifications table + GET /v1/notifications + POST /v1/notifications/mark-all-read
+    title: GET /v1/notifications + POST /v1/notifications/mark-all-read (reading the existing DynamoDB Notifications table)
     agent: backenddeveloper
-    done: false
-    depends_on: [15.F1.7]
+    done: true
+    depends_on: []
+    tracking_issue: 213
     acceptance_criteria:
-      - New migration creating the `notifications` table:
-          ```sql
-          CREATE TABLE notifications (
-            notification_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-            user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-            type TEXT NOT NULL CHECK (type IN ('friend_request','friend_request_accepted','chat_message')),
-            payload JSONB NOT NULL,
-            read_at TIMESTAMPTZ NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-          );
-          CREATE INDEX idx_notifications_user_created ON notifications(user_id, created_at DESC);
-          ```
-      - Endpoints (both Cognito JWT required):
-          - `GET /v1/notifications?limit=10` — returns the caller's latest `limit` rows ordered by `created_at DESC`. `limit` clamped server-side to `[1, 50]`. Response shape: `[{ notification_id, type, payload, read_at, created_at }, ...]`.
-          - `POST /v1/notifications/mark-all-read` — bulk-sets `read_at = now()` WHERE `user_id = <caller>` AND `read_at IS NULL`. Returns `{ marked: <count> }`.
-      - `db-schema.json` type guard updated.
-      - Integration tests: empty list on new user; `GET` returns newest 10; `GET` with `limit=5` returns 5; `limit=0` clamps to 1; `limit=100` clamps to 50; `POST mark-all-read` flips `read_at` on all unread rows; second `POST` returns `{ marked: 0 }`.
-    notes: "F2.2 of spec §4.2. F2.1 writes to this table."
+      - **NO new Postgres table.** The Notifications data store is DynamoDB. Row writers already exist (phase-6 friends Lambda via F2.1; phase-8 chat via sendMessage). Row consumers already exist (notifications_publisher + push_fanout). This story adds only the two user-facing REST endpoints that do not currently exist.
+      - New Lambda (or extend an existing one — developer picks the best fit; likely a new `infrastructure/src/functions/notifications/` Lambda or an extension of an existing read-path Lambda). Two HTTP API Gateway v2 routes:
+          - `GET /v1/notifications?limit=10` — returns the caller's latest `limit` rows ordered by `created_at DESC`. `limit` clamped server-side to `[1, 50]`. Response shape: `[{ notification_id, type, payload, read_at, created_at }, ...]`. Implementation: DynamoDB Query on the Notifications table using `user_id` partition key with `ScanIndexForward=False` (newest first). If `read_at` is not currently a stored attribute, allow it to be absent in the response (null).
+          - `POST /v1/notifications/mark-all-read` — sets `read_at = now()` on every unread row for the caller. Implementation: DynamoDB Query to fetch all items where `attribute_not_exists(read_at)`, then `BatchWriteItem` (or individual `UpdateItem` calls if the row count is small enough that a parallel approach is overkill). Returns `{ marked: <count> }`.
+          - Both routes behind Cognito JWT authorizer. `user_id` from JWT `sub` claim only, never from body or query params.
+      - If the existing Notifications DynamoDB table does NOT have a `read_at` attribute in its schema, the dev adds it as a non-key attribute (DynamoDB is schemaless at the non-key level — no migration needed; UpdateItem can add attributes to existing items). Document the choice in the Lambda's handler docstring.
+      - Integration tests: empty list on a new user; `GET` returns newest 10 for a user with 15 notifications (seeded by direct DynamoDB writes in the test); `GET` with `limit=5` returns 5; `limit=0` clamps to 1; `limit=100` clamps to 50; `POST mark-all-read` flips `read_at` on all unread rows; second `POST` returns `{ marked: 0 }` (idempotent).
+      - `terraform plan` clean after the new routes land.
+    notes: "F2.2 rewritten 2026-11-28 to read from the existing DynamoDB Notifications table (shipped in phase 8) instead of creating a parallel Postgres one. Spec §4.2."
 
   # F2.3, F2.4, F2.5, F2.6 are frontend-only — see phase-17 PRD.
 
@@ -239,8 +239,9 @@ stories:
   - id: 15.F3.2
     title: Chat listMessages pagination contract-lock test
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: []
+    tracking_issue: 214
     acceptance_criteria:
       - New integration test in the chat test suite (likely `tests/integration/test_chat_pagination.py` or wherever phase-8 locates chat tests).
       - Seed scenario: create a chat room with 55 messages (deterministic timestamps 1 sec apart).
@@ -254,30 +255,38 @@ stories:
   # ─── F4: BLOCKING INBOUND GATE ────────────────────────────────────────────
 
   - id: 15.F4.1
-    title: Block cascade correctness — friendship + chat room deactivation on POST /v1/blocks
+    title: Block cascade correctness — audit existing phase-6/phase-8 behavior, gap-fill only
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: []
+    tracking_issue: 215
     acceptance_criteria:
-      - Review the existing phase-16 `POST /v1/blocks/{userId}` handler and verify (or add) the following cascading side effects:
-          1. Delete any `friendships` rows between blocker and blocked (both directions).
-          2. Delete any pending `friend_requests` rows between the two (both directions).
-          3. Mark the shared chat room deactivated. If `chat_rooms.deactivated_at` column does not already exist (per phase-8 schema review), ADD it in a new migration in this story: `ALTER TABLE chat_rooms ADD COLUMN deactivated_at TIMESTAMPTZ NULL;`. Then update `POST /v1/blocks` to set `deactivated_at = now()` on the shared room.
-      - `listMyRooms` (phase 8 query) excludes rooms where `deactivated_at IS NOT NULL` for BOTH members.
-      - `onMessageInRoom` AppSync subscription (phase 8) and `sendMessage` mutation reject operations on deactivated rooms (`sendMessage` returns an AppSync error; subscription publishes are filtered out at the resolver level).
-      - `DELETE /v1/blocks/{userId}` (unblock) does NOT reactivate the chat room, does NOT restore the friendship, does NOT recreate pending requests. The two users are back to being strangers who can send a new request and create a new room.
-      - Integration tests:
-          - A blocks B after a friendship + 20 messages → rooms-list is empty for both; friendship row gone; pending-request rows gone (if any); old `messages` rows still exist in DynamoDB (audit); `listMessages(oldRoomId)` returns 404 (room deactivated); `sendMessage(oldRoomId, ...)` returns an AppSync error.
+      - **AUDIT STEP (mandatory, before any schema change).** Investigate the current state of the block cascade. Specifically:
+          1. Read `infrastructure/src/functions/blocks/handler.py` and document exactly what `POST /v1/blocks/{userId}` does today. Does it delete friendships? Pending friend-requests? Touch chat rooms?
+          2. Inspect `infrastructure/src/functions/deactivate_chat_rooms/handler.py` and `infrastructure/src/tests/integration/test_blocks_chat_integration.py` to understand the existing chat-room deactivation mechanism. What is the deactivation signal (column name, flag, or something else)?
+          3. Inspect migrations 0016 (`grant_delete_for_block_and_unfriend`) and 0017 (`grant_delete_and_rls_policy_on_users`) to understand the permissions model around block cascades.
+          4. Inspect the phase-8 chat_resolver handler for how it treats "deactivated" chat rooms.
+        Document findings as a 15-line comment at the top of the F4.1 PR description. No code changes until the audit is written.
+      - **GAP-FILL STEP (after audit).** For each of the following expected behaviors, either verify it already works (write a contract-lock integration test to lock it) OR implement the gap:
+          1. `POST /v1/blocks/{userId}` → friendships rows between blocker and blocked are deleted (both directions).
+          2. `POST /v1/blocks/{userId}` → pending `friend_requests` rows between the two are deleted (both directions).
+          3. `POST /v1/blocks/{userId}` → the shared chat room is marked as deactivated via whatever mechanism the audit identified. **DO NOT add a new `deactivated_at` column** unless the audit proves no deactivation mechanism exists today — in which case, re-surface this to the main agent before touching schema.
+      - `listMyRooms` (phase 8) excludes the deactivated room (verify or fix).
+      - `onMessageInRoom` AppSync subscription and `sendMessage` mutation reject operations on deactivated rooms (verify or fix).
+      - `DELETE /v1/blocks/{userId}` (unblock) does NOT reactivate the chat room, does NOT restore the friendship, does NOT recreate pending requests.
+      - Integration tests (either new or verifying existing behavior):
+          - A blocks B after a friendship + 20 messages → rooms-list is empty for both; friendship row gone; pending-request rows gone (if any); old DynamoDB chat messages still exist as audit trail; `listMessages(oldRoomId)` returns 404 or empty-with-deactivated-error; `sendMessage(oldRoomId, ...)` returns an AppSync error.
           - B unblocks A → remain unfriended, old room stays deactivated with its history preserved, they can `POST /v1/friend-requests { to: A }` successfully and create a fresh room.
-    notes: "F4.1 of spec §4.4."
+    notes: "F4.1 rewritten 2026-11-28. Phase-6 and phase-8 likely already ship most of this (deactivate_chat_rooms Lambda, blocks handler, migrations 0016/0017 around block-related permissions). Audit first; fill gaps only; do not add a redundant `deactivated_at` column."
 
   - id: 15.F4.2
     title: POST /v1/friend-requests rejects when either user is blocked
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F4.1]
+    tracking_issue: 216
     acceptance_criteria:
-      - Extend the phase-16 `POST /v1/friend-requests` handler to check blocks in BOTH directions before creating the request:
+      - Extend the phase-6 `POST /v1/friend-requests` handler to check blocks in BOTH directions before creating the request:
           - If `blocks(blocker=recipient, blocked=sender)` exists → return `403 { code: 'blocked', message: '' }`.
           - If `blocks(blocker=sender, blocked=recipient)` exists → return `403 { code: 'blocked', message: '' }`.
       - The error body is deliberately opaque — no identity leak. The frontend turns the code into user-friendly copy (per phase-17 story 17.F4.7).
@@ -287,8 +296,9 @@ stories:
   - id: 15.F4.3
     title: GET /v1/users/:userId/can-request preflight endpoint
     agent: backenddeveloper
-    done: false
-    depends_on: [15.F4.1, 15.F4.2, 15.F5.3]
+    done: true
+    depends_on: [15.F1.2, 15.F4.1, 15.F4.2]
+    tracking_issue: 217
     acceptance_criteria:
       - New endpoint `GET /v1/users/{userId}/can-request`. Cognito JWT required; `caller = jwt.sub`; `recipient = <userId>` path param.
       - Response: `{ can_request: true } | { can_request: false, reason: 'blocked' | 'criteria_not_met' | 'already_friends' | 'request_pending' }`.
@@ -300,7 +310,7 @@ stories:
           5. `can_request: true` otherwise.
       - No details about which filter blocked / which profession mismatched are returned — only the opaque reason code.
       - Integration tests: one test per reason code (all four false branches + the true branch); ensure the ladder-ordering is correct (e.g. a user who is blocked AND fails criteria sees `blocked`, not `criteria_not_met`, because blocked is checked first).
-    notes: "F4.3 of spec §4.4. Depends on F5.3 to have landed the inbound-profession check in place."
+    notes: "F4.3 of spec §4.4. Reads inbound-profession columns from F1.2's migration. Independent of F5.3 (mutation-side defense-in-depth) — both land separately."
 
   # F4.4, F4.5, F4.6, F4.7 are frontend-only — see phase-17 PRD.
 
@@ -309,10 +319,11 @@ stories:
   - id: 15.F5.1
     title: Deck Lambda filter application + profession-first tiered sort
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.2, 15.F1.3]
+    tracking_issue: 218
     acceptance_criteria:
-      - Extend the `knotify-match` / `knotify-deck` Lambda to load caller's `users.deck_filter_preferences` JSONB on each deck fetch.
+      - Extend the `match` Lambda (`infrastructure/src/functions/match/handler.py`) to load the caller's `users.deck_filter_preferences` JSONB on each deck fetch.
       - Candidates sorted by **tier number ascending**, where tier is computed as:
           - Define `profession_match = (candidate.professional_category ∈ caller.professional_categories)` when the caller has set that filter; otherwise `profession_match = True` by default.
           - Let `N_other` = number of non-profession filters the caller has set (age, religions/sects, countries, districts, min-education, marital-statuses).
@@ -325,10 +336,9 @@ stories:
           - `sects`: `candidate.subsect ∈ caller.sects` (applied only if the caller has a non-empty `sects` list — independent filter from religion).
           - `countries`: `candidate.resident_country_code ∈ caller.countries` (country codes, not full names).
           - `districts`: `candidate.district ∈ caller.districts`.
-          - `min_education_level`: candidate's `education_level` ordinal `≥` caller's minimum (ordinals from the backend reference table — see next AC).
+          - `min_education_level`: candidate's `education_level` ordinal `≥` caller's minimum. Ordinals come from `knotify_obs.reference_enums.EDUCATION_LEVEL_ORDINALS` (created in F1.2).
           - `marital_statuses`: `candidate.marital_status ∈ caller.marital_statuses`.
           - `professional_categories`: capped at 3 — Lambda rejects the request with `400 invalid_filter { field: 'professional_categories' }` if the JSONB has more.
-      - New reference table `education_levels(level TEXT PRIMARY KEY, ordinal INT NOT NULL)` created in F1.2 OR here (whichever lands first — if F1.2 does not create it, this story does). Seeded from the existing education-level JSON config.
       - Within each tier, the F1.3 deterministic shuffle orders the candidates.
       - Integration tests:
           - All filters empty → pure shuffled pool, no tiering visible.
@@ -342,8 +352,9 @@ stories:
   - id: 15.F5.2
     title: GET /v1/profile/filters + PATCH /v1/profile/filters endpoints
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.2]
+    tracking_issue: 219
     acceptance_criteria:
       - Two new endpoints (both Cognito JWT required):
           - `GET /v1/profile/filters` — returns `{ deck_filter_preferences, inbound_profession_filter_enabled, inbound_profession_filter_values }` for the caller.
@@ -352,7 +363,16 @@ stories:
           - `age_min >= 23`, `age_max <= 65`, `age_min <= age_max`. On violation: `400 invalid_filter { field: 'age_range' }`.
           - `deck_filter_preferences.professional_categories.length <= 3`. On violation: `400 invalid_filter { field: 'professional_categories' }`.
           - `inbound_profession_filter_values.length <= 3`. On violation: `400 invalid_filter { field: 'inbound_profession_filter_values' }`.
-          - Every enum value (religions, sects, countries, districts, education levels, marital statuses, professional categories) validates against the backend reference tables. On any mismatch: `400 invalid_filter_value { field: '<name>', value: '<offending>' }`.
+          - Enum validation against `knotify_obs.reference_enums` (created in F1.2):
+              - `religions[i] ∈ ALLOWED_RELIGIONS`
+              - `sects[i] ∈ ALLOWED_SECTS`
+              - `districts[i] ∈ ALLOWED_DISTRICTS`
+              - `min_education_level ∈ ALLOWED_EDUCATION_LEVELS`
+              - `marital_statuses[i] ∈ ALLOWED_MARITAL_STATUSES`
+              - `professional_categories[i] ∈ ALLOWED_PROFESSIONAL_CATEGORIES`
+              - `inbound_profession_filter_values[i] ∈ ALLOWED_PROFESSIONAL_CATEGORIES`
+              - `countries[i] ∈ ALLOWED_COUNTRIES` (ISO 3166-1 alpha-2 codes).
+            On any mismatch: `400 invalid_filter_value { field: '<name>', value: '<offending>' }`.
       - Idempotent on identical payloads (PATCH + same body = 200, no-op write).
       - Integration tests: each validation branch + a happy-path round-trip + an idempotent-write test.
     notes: "F5.2 of spec §4.5."
@@ -360,14 +380,15 @@ stories:
   - id: 15.F5.3
     title: POST /v1/friend-requests defense-in-depth — inbound-profession filter
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.2, 15.F4.2]
+    tracking_issue: 220
     acceptance_criteria:
       - The frontend already runs F4.3's preflight before sending a friend request. But a malicious or buggy client can skip preflight and POST directly. This story adds the same inbound-profession check on the mutation.
       - `POST /v1/friend-requests` check ladder (inserted BETWEEN the blocks check from F4.2 and the normal create):
           1. `blocked` (from F4.2) → 403 `blocked`.
           2. `criteria_not_met` — recipient has `inbound_profession_filter_enabled = TRUE` AND sender's `professional_category` NOT IN recipient's `inbound_profession_filter_values` → 403 `criteria_not_met`.
-          3. `already_friends` / `request_pending` branches (existing phase-16 behavior, likely 409 Conflict) unchanged.
+          3. `already_friends` / `request_pending` branches (existing phase-6 behavior, likely 409 Conflict) unchanged.
           4. Otherwise create the request.
       - Integration tests:
           - Sender's profession in recipient's inbound list → 201 (normal create).
@@ -388,8 +409,9 @@ stories:
   - id: 15.F7.1
     title: PATCH /v1/profile/me — immutable-field enforcement
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: []
+    tracking_issue: 221
     acceptance_criteria:
       - In the phase-6 `knotify-profile` PATCH handler, add a canonical constant:
           ```python
@@ -415,8 +437,9 @@ stories:
   - id: 15.F8.1
     title: Schema additions — users.selfie_key + users.profile_image_keys
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.4]
+    tracking_issue: 222
     acceptance_criteria:
       - New migration adding to `users`:
           - `selfie_key TEXT NULL` — S3 object key (NOT a URL). Null until onboarding completes.
@@ -429,8 +452,9 @@ stories:
   - id: 15.F8.2
     title: PATCH /v1/profile/me accepts selfie_key + profile_image_keys with ownership validation (absorbs ex-12.6)
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F1.5, 15.F8.1]
+    tracking_issue: 223
     acceptance_criteria:
       - Extend the phase-6 profile PATCH handler to accept `selfie_key: str | None` and `profile_image_keys: list[str]` in the request body.
       - Validation per key:
@@ -449,8 +473,9 @@ stories:
   - id: 15.F8.6
     title: End-to-end upload + read integration test (ex-12.7)
     agent: backenddeveloper
-    done: false
-    depends_on: [15.F8.1, 15.F8.2, 15.F1.5, 15.F1.6]
+    done: true
+    depends_on: [15.F8.1, 15.F8.2, 15.F1.5]
+    tracking_issue: 224
     acceptance_criteria:
       - New integration test `tests/integration/uploads_e2e_test.py` (or extend existing uploads e2e test location if one exists):
           - Sub-test 1 — male user happy path: sign up a user with `sex=male`, complete sign-in, request presigned URL via `POST /v1/profile/selfie`, PUT a JPEG, PATCH `/v1/profile/me` with the returned `selfie_key`, GET `/v1/profile/me`, verify `selfie_key` exactly matches what was PATCHed. Also verify the object exists at `<sha256(user_id)>/Selfie/<uuid>.jpg` in the male bucket.

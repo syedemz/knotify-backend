@@ -50,6 +50,10 @@ Routes under test (20 total, enumerated from dev/main.tf):
   8.11 / push-tokens (1 route):
     POST /v1/push-tokens
 
+  15.F1.5 / uploads (2 routes):
+    POST /v1/profile/photos
+    POST /v1/profile/selfie
+
 NOTE (drift advisory — 2026-06-10):
   Dev infrastructure is currently destroyed. These tests are authored and
   committed so CI can run them on the next terraform apply. Until that apply
@@ -125,6 +129,9 @@ _EXPECTED_ROUTE_KEYS: frozenset[str] = frozenset(
         "GET /v1/match/deck",
         # story 8.11 — push-tokens
         "POST /v1/push-tokens",
+        # story 15.F1.5 — uploads
+        "POST /v1/profile/photos",
+        "POST /v1/profile/selfie",
     ]
 )
 
@@ -273,7 +280,7 @@ def test_all_expected_routes_exist_with_jwt_authorization():
     )
     # All correctly-configured routes must share exactly one authorizer ID —
     # the single Cognito JWT authorizer created by module.api_gateway.
-    # Route count: 4 (profile) + 7 (friends) + 3 (bookmarks) + 3 (blocks) + 2 (match) + 1 (push-tokens) = 20
+    # Route count: 4 (profile) + 7 (friends) + 3 (bookmarks) + 3 (blocks) + 2 (match) + 1 (push-tokens) + 2 (uploads) = 22
     assert len(authorizer_ids) == 1, (
         f"Expected exactly one AuthorizerId across all {len(_EXPECTED_ROUTE_KEYS)} routes "
         f"(single Cognito JWT authorizer), but found {len(authorizer_ids)}: {authorizer_ids!r}"
