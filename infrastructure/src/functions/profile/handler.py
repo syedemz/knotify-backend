@@ -37,21 +37,34 @@ Design notes:
     current_residence_city, current_residence_country, first_name, job_title,
     last_name, photo_url, profile_complete_verified, resident_country_code, sex,
     username. Does NOT include email, phone_number, or family fields.
+  - Story 15.F8.2: PATCH also accepts selfie_key and profile_image_keys.
+      Validation order:
+        1. Prefix ownership check (pure, no I/O):
+             selfie_key        → must start with <sha256(user_id)>/Selfie/
+             profile_image_keys[*] → must start with <sha256(user_id)>/ProfileImages/
+           Mismatch → 403 { code: 'invalid_key_ownership' }
+        2. S3 headObject existence check per key (uses the bucket chosen by the
+           user's sex from the JWT claim, same sex→bucket mapping as the uploads Lambda):
+           Missing key → 400 { code: 'key_not_uploaded' }
+      Keys are stored as raw S3 object keys — NOT URLs. The gallery read endpoint
+      (future phase) is responsible for generating signed CloudFront URLs on read.
 
 Dependencies (Lambda layers):
   - knotify_obs: init_logger, with_edge_secret, reference_enums
   - knotify_db:  get_connection, rls_context, encode_prefs
-  - boto3: cognito-idp client and lambda client (used only on profile-completion flip)
+  - boto3: cognito-idp client, lambda client, and s3 client
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 from typing import Any
 
 import boto3
+import botocore.exceptions
 import knotify_db
 import psycopg2.extras
 from knotify_db import encode_prefs
@@ -76,8 +89,16 @@ _DB_SECRET_NAME: str = os.environ.get("DB_SECRET_NAME", "")
 _USER_POOL_ID: str = os.environ.get("USER_POOL_ID", "")
 _REFRESH_LAMBDA_ARN: str = os.environ.get("REFRESH_LAMBDA_ARN", "")
 
+# S3 bucket names for the two sex-partitioned photo buckets.
+# Same env-var names as the uploads Lambda (story 15.F1.5) so the profile
+# Lambda can share the same Lambda environment configuration.
+_MALE_BUCKET_NAME: str = os.environ.get("MALE_BUCKET_NAME", "")
+_FEMALE_BUCKET_NAME: str = os.environ.get("FEMALE_BUCKET_NAME", "")
+
 # Module-level connection (reused across warm invocations)
 _conn = None
+# Module-level S3 client (reused across warm invocations)
+_s3_client = None
 
 
 def _get_conn():
@@ -92,6 +113,18 @@ def _get_conn():
     if _conn is None or _conn.closed:
         _conn = knotify_db.get_connection(_DB_SECRET_NAME)
     return _conn
+
+
+def _get_s3_client():
+    """
+    Return a (possibly cached) boto3 S3 client.
+
+    Extracted so unit tests can patch at the module level.
+    """
+    global _s3_client
+    if _s3_client is None:
+        _s3_client = boto3.client("s3")
+    return _s3_client
 
 
 # ---------------------------------------------------------------------------
@@ -183,6 +216,7 @@ _REQUIRED_FOR_COMPLETION = frozenset({
 # fathers_name, mothers_name, college_name, higher_secondary, high_school,
 # higher_secondary_passing_year, high_school_passing_year, username, age).
 # Read-only computed columns (age) are also excluded here.
+# Story 15.F8.2 adds selfie_key and profile_image_keys (editable, not immutable).
 _MUTABLE_FIELDS = frozenset({
     "phone_number",
     "chosen_profile_avatar",
@@ -213,6 +247,9 @@ _MUTABLE_FIELDS = frozenset({
     "religious_level",
     "salary_range",
     "preferences",
+    # Story 15.F8.2 — S3 image keys (not immutable; validated separately)
+    "selfie_key",
+    "profile_image_keys",
 })
 
 # All fields accepted by PATCH = mutable + all immutable-profile fields that
@@ -240,6 +277,7 @@ _DECK_VIEW_FIELDS = frozenset({
 })
 
 # SQL for the own-profile SELECT (full row, RLS own-row exception applies)
+# Story 15.F8.2: added selfie_key and profile_image_keys columns.
 _SELECT_OWN_PROFILE_SQL = """
 SELECT
     user_id, first_name, last_name, sex, birthday, religion, subsect,
@@ -252,13 +290,15 @@ SELECT
     high_school_passing_year, marital_status, marriage_time, mother_retired,
     mothers_job, mothers_name, move_abroad, office_address,
     partners_religious_level, college_name, professional_category, relation,
-    religious_level, salary_range, preferences, age, email, phone_number
+    religious_level, salary_range, preferences, age, email, phone_number,
+    selfie_key, profile_image_keys
 FROM users
 WHERE user_id = %s::uuid
   AND deleted_at IS NULL
 """
 
 # SQL for the PATCH — fetch current values first (same txn)
+# Story 15.F8.2: added selfie_key and profile_image_keys columns.
 _SELECT_FOR_UPDATE_SQL = """
 SELECT
     user_id, first_name, last_name, sex, birthday, religion, subsect,
@@ -271,7 +311,8 @@ SELECT
     high_school_passing_year, marital_status, marriage_time, mother_retired,
     mothers_job, mothers_name, move_abroad, office_address,
     partners_religious_level, college_name, professional_category, relation,
-    religious_level, salary_range, preferences, age, email, phone_number
+    religious_level, salary_range, preferences, age, email, phone_number,
+    selfie_key, profile_image_keys
 FROM users
 WHERE user_id = %s::uuid
   AND deleted_at IS NULL
@@ -491,6 +532,88 @@ def _json_response(status_code: int, body: Any) -> dict:
         "headers": {"Content-Type": "application/json"},
         "body": json.dumps(body, default=str),
     }
+
+
+def _pick_bucket_name(sex: str) -> str | None:
+    """
+    Map a user's sex value to the correct S3 bucket name.
+
+    Returns the bucket name for 'male' or 'female' (case-sensitive, lowercase).
+    Returns None for any other value — the caller returns 400 when this happens
+    because the user's sex claim is missing or unrecognised.
+
+    Uses the same MALE_BUCKET_NAME / FEMALE_BUCKET_NAME env vars as the uploads
+    Lambda (story 15.F1.5) so both Lambdas share the same Terraform outputs.
+
+    Note: reads env vars at call time (not from module-level globals) so that
+    test patches to os.environ are respected without reimporting the module.
+    """
+    if sex == "male":
+        return os.environ.get("MALE_BUCKET_NAME", "")
+    if sex == "female":
+        return os.environ.get("FEMALE_BUCKET_NAME", "")
+    return None
+
+
+def _validate_image_keys(
+    user_id: str,
+    selfie_key: str | None,
+    profile_image_keys: list[str],
+) -> dict | None:
+    """
+    Validate S3 key ownership by prefix check only (pure function, no I/O).
+
+    Story 15.F8.2 ownership rules:
+      - selfie_key must start with <sha256(user_id)>/Selfie/
+      - each entry in profile_image_keys must start with <sha256(user_id)>/ProfileImages/
+
+    Returns None when all keys are valid.
+    Returns {"code": "invalid_key_ownership"} when any key fails the prefix check.
+
+    Args:
+        user_id:            The authenticated user's UUID string.
+        selfie_key:         The proposed selfie S3 object key, or None (to clear).
+        profile_image_keys: List of proposed profile-image S3 object keys (may be empty).
+    """
+    user_hash = hashlib.sha256(user_id.encode()).hexdigest()
+    selfie_prefix = f"{user_hash}/Selfie/"
+    photos_prefix = f"{user_hash}/ProfileImages/"
+
+    if selfie_key is not None:
+        if not selfie_key.startswith(selfie_prefix):
+            return {"code": "invalid_key_ownership"}
+
+    for key in profile_image_keys:
+        if not key.startswith(photos_prefix):
+            return {"code": "invalid_key_ownership"}
+
+    return None
+
+
+def _check_image_keys_exist(
+    keys: list[str],
+    bucket: str,
+) -> str | None:
+    """
+    Verify each S3 object key exists in bucket by calling headObject.
+
+    Returns the first key that does not exist, or None if all keys exist.
+    Raises any non-404 botocore ClientError so the caller can let it propagate.
+
+    Args:
+        keys:   List of S3 object keys to check.
+        bucket: The S3 bucket name to check against.
+    """
+    s3 = _get_s3_client()
+    for key in keys:
+        try:
+            s3.head_object(Bucket=bucket, Key=key)
+        except botocore.exceptions.ClientError as exc:
+            error_code = exc.response["Error"]["Code"]
+            if error_code in ("404", "NoSuchKey"):
+                return key
+            raise
+    return None
 
 
 def _write_cognito_profile_complete(user_id: str, sex: str | None = None) -> None:
@@ -810,6 +933,45 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
                     400,
                     {"code": "immutable_field", "field": violation},
                 )
+
+            # Step 2b: image-key ownership + existence validation (story 15.F8.2).
+            # Only runs when the PATCH body contains selfie_key or profile_image_keys.
+            if "selfie_key" in patch_data or "profile_image_keys" in patch_data:
+                selfie_key_val = patch_data.get("selfie_key")
+                photo_keys_val = patch_data.get("profile_image_keys") or []
+
+                # 2b-i: Prefix ownership check (pure, no I/O).
+                ownership_err = _validate_image_keys(
+                    user_id=user_id,
+                    selfie_key=selfie_key_val,
+                    profile_image_keys=photo_keys_val,
+                )
+                if ownership_err is not None:
+                    return _json_response(403, ownership_err)
+
+                # 2b-ii: S3 headObject existence check.
+                # The bucket is chosen by the user's sex from the JWT claim.
+                # user_sex comes from the JWT custom:user_sex claim (lowercase
+                # 'male'/'female' — set by the Cognito pre-token-generation Lambda).
+                bucket = _pick_bucket_name(user_sex)
+                if bucket is None:
+                    logger.warning(
+                        "image_key_patch_sex_unresolved",
+                        extra={"user_id": user_id, "user_sex": user_sex},
+                    )
+                    return _json_response(
+                        400,
+                        {"error": "sex_not_configured", "detail": "user sex must be male or female"},
+                    )
+
+                all_keys_to_check: list[str] = []
+                if selfie_key_val is not None:
+                    all_keys_to_check.append(selfie_key_val)
+                all_keys_to_check.extend(photo_keys_val)
+
+                missing_key = _check_image_keys_exist(all_keys_to_check, bucket)
+                if missing_key is not None:
+                    return _json_response(400, {"code": "key_not_uploaded"})
 
             # Step 3: build the proposed post-update row (for completion check)
             proposed = {**current, **patch_data}
