@@ -1,5 +1,5 @@
 project: knotify-backend
-last_updated: 2026-11-27 # phase 15 "Core features" added (counterpart to knotify-frontend phase 17); absorbs former phase 12 "S3 photos and uploads" which is deleted from the index. Spec: knotify-frontend/docs/superpowers/specs/2026-11-27-phase-17-core-features-design.md
+last_updated: 2026-11-29 # phase 15 shipped — 17 stories merged on `feat/phase-15-core-features` branch; CI green end-to-end; detail in `implementationplan/phase-15-core-features.md`.
 
 phases:
 
@@ -101,7 +101,7 @@ phases:
   title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
   file: implementationplan/phase-15-core-features.md
   ready: true
-  done: false
+  done: true
   # Counterpart to knotify-frontend phase 17. Absorbs former phase 12 "S3 photos and uploads"
   # (which was never started) with the architectural reshape of two sex-partitioned buckets
   # instead of one. Also covers: filter schema + deck-Lambda filtering + deck shuffle + endless loop
