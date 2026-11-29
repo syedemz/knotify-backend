@@ -1,6 +1,6 @@
 phase: 15
 title: Core features — notifications, chat pagination, blocking inbound gate, filtering, deck shuffle, profile edit, S3 uploads
-last_updated: 2026-11-29 (15.F8.2 done — PATCH /v1/profile/me extended to accept selfie_key + profile_image_keys with sha256-prefix ownership validation (403 invalid_key_ownership) and S3 headObject existence check (400 key_not_uploaded); _validate_image_keys() + _check_image_keys_exist() + _pick_bucket_name() pure helpers added; _MUTABLE_FIELDS expanded; SQL queries include new columns; 17 unit tests + 4 skip-gated integration tests; terraform fmt clean)
+last_updated: 2026-11-29 (15.F8.6 done — new test_uploads_e2e.py with 4 KNOTIFY_RUN_INTEGRATION=1 gated sub-tests: male happy path (sign-up → presign → PUT → PATCH → GET + male bucket headObject), female happy path (female bucket), cross-user attack (user2 PATCHes with user1 key → 403 invalid_key_ownership), file-size enforcement (20 MiB PUT → 400/403); 4 tests collected; terraform fmt clean; last story of phase 15)
 
 context_summary: |
   Phase 15 is the backend counterpart to `knotify-frontend` phase 17. It
@@ -473,7 +473,7 @@ stories:
   - id: 15.F8.6
     title: End-to-end upload + read integration test (ex-12.7)
     agent: backenddeveloper
-    done: false
+    done: true
     depends_on: [15.F8.1, 15.F8.2, 15.F1.5]
     tracking_issue: 224
     acceptance_criteria:
