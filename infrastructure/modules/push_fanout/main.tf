@@ -19,9 +19,12 @@ terraform {
 # inside-VPC placement would repeat hotfix #106's blackhole (private subnets
 # without NAT cannot reach public service endpoints).
 #
-# No layers: this Lambda only needs boto3 (Lambda runtime) and requests
-# (bundled into the zip). It does NOT connect to Aurora and does NOT need
-# knotify_db or knotify_obs.
+# Layers: attaches the observability layer to pull in `requests` (and PyJWT /
+# cryptography / aws-lambda-powertools, unused but harmless). The observability
+# layer's manifest declares `requests` as layer-provided, so build_package.py
+# FILTERS IT OUT of this function's zip. If we don't attach the layer here,
+# the Lambda crashes at cold-start with `ImportError: No module named 'requests'`.
+# This Lambda does NOT connect to Aurora and does NOT need the db layer.
 #
 # Architecture: ARM64 (Graviton2) — consistent with all other Lambda functions.
 # Timeout: 30s — each invocation may POST to Expo for multiple tokens in sequence.
@@ -36,6 +39,7 @@ module "lambda" {
   role_arn      = var.role_arn
   architectures = ["arm64"]
   timeout       = 30
+  layers        = [var.observability_layer_arn]
 
   # No vpc_config — Lambda runs OUTSIDE the VPC (see placement note above).
 

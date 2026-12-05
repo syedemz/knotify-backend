@@ -715,45 +715,88 @@ def _decode_room(item: dict, unread_count: int = 0) -> dict:
     }
 
 
-def _compute_unread_count(room: dict, caller_id: str, membership: dict) -> int:
-    """Compute the 0/1 unread signal for a room from the caller's perspective.
+def _compute_unread_count(
+    ddb: Any,
+    room: dict,
+    caller_id: str,
+    membership: dict,
+) -> int:
+    """Return the true per-room unread message count for the caller.
 
-    Returns 1 when the room has a last message that was NOT sent by the caller
-    AND the caller's membership `last_read_at` cursor is earlier than the room's
-    `last_message_at`. Otherwise returns 0.
+    Queries ChatMessages for messages posted AFTER the caller's last read
+    cursor and sent by someone other than the caller. Driven by
+    ChatRoomMembership.last_read_message_id (full "<ts>#<ulid>" SK string) so
+    the cursor comparison is lexicographically strict — no edge-case for two
+    messages sharing the same millisecond timestamp.
 
-    This is a binary indicator (not a true unread-message count) kept small on
-    purpose: the frontend sums `unreadCount` across rooms to drive the chat-tab
-    badge — summing 0/1 gives "number of rooms with unread activity", which
-    matches the badge UX in phase 17. A real per-room message count would
-    require a ChatMessages GSI query per room (TODO follow-up).
+    Returns the frontend chat-tab badge's actual expected number: sum across
+    rooms = total unread messages in the caller's inbox.
+
+    Short-circuits (zero DDB reads) when:
+      - The room has no messages yet.
+      - The room's latest message was sent by the caller (so even with a
+        stale membership row, there is nothing new from the other side).
+
+    Pagination: DDB Query with Select=COUNT can still paginate on large
+    datasets. We loop over LastEvaluatedKey and sum the returned counts so a
+    very-chatty room cannot silently return a truncated number.
 
     Args:
-        room:       A decoded ChatRoom dict (camelCase keys, as returned by
-                    `_decode_room`).
+        ddb:        An active boto3 DynamoDB client.
+        room:       A decoded ChatRoom dict (camelCase keys, from `_decode_room`).
         caller_id:  The requesting user's Cognito sub.
         membership: The caller's ChatRoomMembership DynamoDB item (typed shape,
-                    e.g. {"last_read_at": {"S": "..."}, ...}). May be empty if
-                    the membership row has not yet been written by markAsRead.
+                    e.g. {"last_read_message_id": {"S": "..."}, ...}). May be
+                    empty / missing the cursor if markAsRead has never run for
+                    this (user, room) pair — in which case every message from
+                    the other participant counts as unread.
 
     Returns:
-        1 if there is an unread message from the other participant, else 0.
+        Integer count of unread messages from the other participant.
     """
-    last_message_at: str | None = room.get("lastMessageAt")
-    if not last_message_at:
+    # Short-circuit: no messages at all in the room.
+    if not room.get("lastMessageAt"):
         return 0
 
-    last_sender: str | None = room.get("lastMessageSenderId")
-    if last_sender == caller_id:
-        # The latest activity is the caller's own message; nothing unread.
+    # Short-circuit: latest message is the caller's own — nothing new from
+    # the other side regardless of the last_read cursor state.
+    if room.get("lastMessageSenderId") == caller_id:
         return 0
 
-    last_read_at: str = membership.get("last_read_at", {}).get("S", "")
-    # ISO-8601 timestamps are lexicographically comparable. Treat missing
-    # last_read_at as "never read" → unread when a message exists.
-    if last_read_at >= last_message_at:
-        return 0
-    return 1
+    room_id: str = room["roomId"]
+    last_read_mid: str | None = membership.get("last_read_message_id", {}).get("S")
+
+    # Build the DDB query. If the caller has never marked the room read,
+    # fall back to "all messages in the room" (filtered to non-caller sender).
+    expression_values: dict[str, dict] = {
+        ":rid": {"S": room_id},
+        ":cid": {"S": caller_id},
+    }
+    if last_read_mid:
+        key_cond = "room_id = :rid AND created_at_message_id > :cursor"
+        expression_values[":cursor"] = {"S": last_read_mid}
+    else:
+        key_cond = "room_id = :rid"
+
+    total = 0
+    exclusive_start_key: dict | None = None
+    while True:
+        query_kwargs: dict = {
+            "TableName": "ChatMessages",
+            "KeyConditionExpression": key_cond,
+            "FilterExpression": "sender_id <> :cid",
+            "Select": "COUNT",
+            "ExpressionAttributeValues": expression_values,
+        }
+        if exclusive_start_key is not None:
+            query_kwargs["ExclusiveStartKey"] = exclusive_start_key
+        response = ddb.query(**query_kwargs)
+        total += response.get("Count", 0)
+        exclusive_start_key = response.get("LastEvaluatedKey")
+        if not exclusive_start_key:
+            break
+
+    return total
 
 
 def _handle_list_my_rooms(event: dict) -> list:
@@ -828,7 +871,9 @@ def _handle_list_my_rooms(event: dict) -> list:
             continue
         decoded = _decode_room(item)
         membership = membership_by_room.get(decoded["roomId"], {})
-        decoded["unreadCount"] = _compute_unread_count(decoded, caller_id, membership)
+        decoded["unreadCount"] = _compute_unread_count(
+            ddb, decoded, caller_id, membership
+        )
         rooms.append(decoded)
 
     # 3. Sort by last_message_at descending.

@@ -1432,56 +1432,105 @@ _CALLER = "caller-uuid-1111"
 _OTHER = "other-uuid-2222"
 
 
-def test_given_no_last_message_when_compute_unread_then_zero() -> None:
-    """A room with no messages yet is never unread."""
-    mod = _import_handler()
-    room = {"lastMessageAt": None, "lastMessageSenderId": None}
-    assert mod._compute_unread_count(room, _CALLER, {}) == 0
+def _make_ddb_count_mock(counts: list[int]) -> MagicMock:
+    """Build a DDB client mock whose ddb.query returns a sequence of
+    {"Count": n} responses. The last entry omits LastEvaluatedKey so the
+    pagination loop in _compute_unread_count terminates.
+    """
+    mock = MagicMock()
+    responses: list[dict] = []
+    for i, c in enumerate(counts):
+        page: dict = {"Count": c}
+        if i < len(counts) - 1:
+            page["LastEvaluatedKey"] = {"room_id": {"S": "rid-1"}}
+        responses.append(page)
+    mock.query.side_effect = responses
+    return mock
 
 
-def test_given_last_message_from_caller_when_compute_unread_then_zero() -> None:
-    """A room whose latest message is from the caller is never unread."""
+def test_given_no_last_message_when_compute_unread_then_zero_no_ddb_call() -> None:
+    """A room with no messages yet is never unread — short-circuit, no query."""
     mod = _import_handler()
+    ddb = MagicMock()
+    room = {"roomId": "rid-1", "lastMessageAt": None, "lastMessageSenderId": None}
+    assert mod._compute_unread_count(ddb, room, _CALLER, {}) == 0
+    ddb.query.assert_not_called()
+
+
+def test_given_last_message_from_caller_when_compute_unread_then_zero_no_ddb_call() -> None:
+    """Latest message is from caller — short-circuit, no query."""
+    mod = _import_handler()
+    ddb = MagicMock()
     room = {
+        "roomId": "rid-1",
         "lastMessageAt": "2026-12-05T20:00:00+00:00",
         "lastMessageSenderId": _CALLER,
     }
-    membership = {"last_read_at": {"S": "2026-12-04T00:00:00+00:00"}}
-    assert mod._compute_unread_count(room, _CALLER, membership) == 0
+    membership = {"last_read_message_id": {"S": "2026-12-04T00:00:00+00:00#01OLD"}}
+    assert mod._compute_unread_count(ddb, room, _CALLER, membership) == 0
+    ddb.query.assert_not_called()
 
 
-def test_given_no_read_cursor_when_compute_unread_then_one() -> None:
-    """A never-read room with a message from the other user is unread."""
+def test_given_no_read_cursor_when_compute_unread_then_queries_without_cursor() -> None:
+    """Never-read room: query omits the cursor condition and uses PK only."""
     mod = _import_handler()
+    ddb = _make_ddb_count_mock([3])
     room = {
+        "roomId": "rid-1",
         "lastMessageAt": "2026-12-05T20:00:00+00:00",
         "lastMessageSenderId": _OTHER,
     }
-    assert mod._compute_unread_count(room, _CALLER, {}) == 1
+    assert mod._compute_unread_count(ddb, room, _CALLER, {}) == 3
+    ddb.query.assert_called_once()
+    call_kwargs = ddb.query.call_args.kwargs
+    assert call_kwargs["KeyConditionExpression"] == "room_id = :rid"
+    assert ":cursor" not in call_kwargs["ExpressionAttributeValues"]
 
 
-def test_given_read_cursor_before_last_message_when_compute_unread_then_one() -> None:
-    """Read cursor older than the latest message → unread."""
+def test_given_read_cursor_when_compute_unread_then_queries_with_cursor_gt() -> None:
+    """With a read cursor, query uses created_at_message_id > :cursor."""
     mod = _import_handler()
+    ddb = _make_ddb_count_mock([2])
+    cursor = "2026-12-05T19:00:00+00:00#01ABC"
     room = {
+        "roomId": "rid-1",
         "lastMessageAt": "2026-12-05T20:00:00+00:00",
         "lastMessageSenderId": _OTHER,
     }
-    membership = {"last_read_at": {"S": "2026-12-05T19:00:00+00:00"}}
-    assert mod._compute_unread_count(room, _CALLER, membership) == 1
+    membership = {"last_read_message_id": {"S": cursor}}
+    assert mod._compute_unread_count(ddb, room, _CALLER, membership) == 2
+    call_kwargs = ddb.query.call_args.kwargs
+    assert "created_at_message_id > :cursor" in call_kwargs["KeyConditionExpression"]
+    assert call_kwargs["ExpressionAttributeValues"][":cursor"] == {"S": cursor}
 
 
-def test_given_read_cursor_at_or_after_last_message_when_compute_unread_then_zero() -> None:
-    """Read cursor at-or-after the latest message → nothing new to read."""
+def test_given_query_filter_when_compute_unread_then_filters_out_caller_messages() -> None:
+    """The FilterExpression must exclude messages sent by the caller."""
     mod = _import_handler()
+    ddb = _make_ddb_count_mock([5])
     room = {
+        "roomId": "rid-1",
         "lastMessageAt": "2026-12-05T20:00:00+00:00",
         "lastMessageSenderId": _OTHER,
     }
-    membership_equal = {"last_read_at": {"S": "2026-12-05T20:00:00+00:00"}}
-    membership_after = {"last_read_at": {"S": "2026-12-05T20:00:01+00:00"}}
-    assert mod._compute_unread_count(room, _CALLER, membership_equal) == 0
-    assert mod._compute_unread_count(room, _CALLER, membership_after) == 0
+    mod._compute_unread_count(ddb, room, _CALLER, {})
+    call_kwargs = ddb.query.call_args.kwargs
+    assert call_kwargs["FilterExpression"] == "sender_id <> :cid"
+    assert call_kwargs["ExpressionAttributeValues"][":cid"] == {"S": _CALLER}
+    assert call_kwargs["Select"] == "COUNT"
+
+
+def test_given_paginated_response_when_compute_unread_then_sums_all_pages() -> None:
+    """DDB may paginate Select=COUNT responses — sum across LastEvaluatedKey loop."""
+    mod = _import_handler()
+    ddb = _make_ddb_count_mock([4, 3, 2])  # 3 pages summing to 9
+    room = {
+        "roomId": "rid-1",
+        "lastMessageAt": "2026-12-05T20:00:00+00:00",
+        "lastMessageSenderId": _OTHER,
+    }
+    assert mod._compute_unread_count(ddb, room, _CALLER, {}) == 9
+    assert ddb.query.call_count == 3
 
 
 def test_given_decoded_room_when_shape_checked_then_unread_count_field_present() -> None:
