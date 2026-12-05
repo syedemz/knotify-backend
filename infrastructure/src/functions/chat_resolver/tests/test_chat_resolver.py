@@ -1419,3 +1419,85 @@ def test_given_set_typing_handler_when_called_then_only_one_ddb_get_item_is_call
     mock_ddb.delete_item.assert_not_called()
     mock_ddb.transact_write_items.assert_not_called()
     mock_ddb.batch_write_item.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Section U — _compute_unread_count (phase-17 ChatRoom.unreadCount field)
+#
+# unreadCount is a 0/1 indicator (not a true count). The frontend chat-tab
+# badge sums it across rooms — see _handle_list_my_rooms for wiring.
+# ---------------------------------------------------------------------------
+
+_CALLER = "caller-uuid-1111"
+_OTHER = "other-uuid-2222"
+
+
+def test_given_no_last_message_when_compute_unread_then_zero() -> None:
+    """A room with no messages yet is never unread."""
+    mod = _import_handler()
+    room = {"lastMessageAt": None, "lastMessageSenderId": None}
+    assert mod._compute_unread_count(room, _CALLER, {}) == 0
+
+
+def test_given_last_message_from_caller_when_compute_unread_then_zero() -> None:
+    """A room whose latest message is from the caller is never unread."""
+    mod = _import_handler()
+    room = {
+        "lastMessageAt": "2026-12-05T20:00:00+00:00",
+        "lastMessageSenderId": _CALLER,
+    }
+    membership = {"last_read_at": {"S": "2026-12-04T00:00:00+00:00"}}
+    assert mod._compute_unread_count(room, _CALLER, membership) == 0
+
+
+def test_given_no_read_cursor_when_compute_unread_then_one() -> None:
+    """A never-read room with a message from the other user is unread."""
+    mod = _import_handler()
+    room = {
+        "lastMessageAt": "2026-12-05T20:00:00+00:00",
+        "lastMessageSenderId": _OTHER,
+    }
+    assert mod._compute_unread_count(room, _CALLER, {}) == 1
+
+
+def test_given_read_cursor_before_last_message_when_compute_unread_then_one() -> None:
+    """Read cursor older than the latest message → unread."""
+    mod = _import_handler()
+    room = {
+        "lastMessageAt": "2026-12-05T20:00:00+00:00",
+        "lastMessageSenderId": _OTHER,
+    }
+    membership = {"last_read_at": {"S": "2026-12-05T19:00:00+00:00"}}
+    assert mod._compute_unread_count(room, _CALLER, membership) == 1
+
+
+def test_given_read_cursor_at_or_after_last_message_when_compute_unread_then_zero() -> None:
+    """Read cursor at-or-after the latest message → nothing new to read."""
+    mod = _import_handler()
+    room = {
+        "lastMessageAt": "2026-12-05T20:00:00+00:00",
+        "lastMessageSenderId": _OTHER,
+    }
+    membership_equal = {"last_read_at": {"S": "2026-12-05T20:00:00+00:00"}}
+    membership_after = {"last_read_at": {"S": "2026-12-05T20:00:01+00:00"}}
+    assert mod._compute_unread_count(room, _CALLER, membership_equal) == 0
+    assert mod._compute_unread_count(room, _CALLER, membership_after) == 0
+
+
+def test_given_decoded_room_when_shape_checked_then_unread_count_field_present() -> None:
+    """_decode_room must always emit the unreadCount key for schema validation."""
+    mod = _import_handler()
+    item = {
+        "room_id": {"S": "rid-1"},
+        "user_a": {"S": "a"},
+        "user_b": {"S": "b"},
+        "status": {"S": "active"},
+        "friendship_active": {"BOOL": True},
+    }
+    # Default call → unreadCount=0
+    decoded = mod._decode_room(item)
+    assert "unreadCount" in decoded
+    assert decoded["unreadCount"] == 0
+    # Explicit override is preserved
+    decoded_with = mod._decode_room(item, unread_count=1)
+    assert decoded_with["unreadCount"] == 1

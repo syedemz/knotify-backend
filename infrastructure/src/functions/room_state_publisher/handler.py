@@ -171,6 +171,10 @@ def _build_payload(new_image: dict) -> dict:
         "deactivatedBy": _extract_str(new_image, "deactivated_by"),
         "deactivatedAt": _extract_str(new_image, "deactivated_at"),
         "reactivatedAt": _extract_str(new_image, "reactivated_at"),
+        # ChatRoom.unreadCount is Int! in the schema — deactivation/reactivation
+        # events are not user-scoped, so this broadcast carries 0. Clients read
+        # unreadCount only from listMyRooms, where it is computed per-caller.
+        "unreadCount": 0,
     }
     return payload
 

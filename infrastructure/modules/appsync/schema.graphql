@@ -54,6 +54,13 @@ type ChatRoom @aws_iam @aws_cognito_user_pools {
   reactivatedAt: AWSDateTime
   # true when a live friendships row exists for the pair; false after unfriend or block
   friendshipActive: Boolean!
+  # Unread signal for the calling user. Returned as 0/1 by listMyRooms:
+  # 0 when the latest message is from the caller OR when membership.last_read_at
+  # >= room.last_message_at, 1 otherwise. The frontend chat-tab badge sums this
+  # across rooms — so the total equals the number of rooms with unread activity
+  # (NOT the raw unread message count). Fields that resolve from other paths
+  # (createOrGetRoom / subscription publishers) may return 0.
+  unreadCount: Int!
 }
 
 # ---------------------------------------------------------------------------

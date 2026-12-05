@@ -397,6 +397,75 @@ def test_given_offset_20_when_build_deck_sql_then_offset_param_is_20() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Section D.5 — params tuple order matches SQL %s text positions
+#
+# Regression guard for the phase-15 bug where _build_deck_sql fronted the
+# ORDER BY params (user_id, hour_bucket) before the WHERE params, causing
+# hour_bucket to be bound to b.blocked_id (UUID column) and crashing every
+# deck query with "operator does not exist: uuid = integer". Shape-only
+# assertions like `9999 in params` cannot catch this — the test must check
+# POSITIONS, not membership.
+# ---------------------------------------------------------------------------
+
+
+def test_given_no_filters_when_build_deck_sql_then_hour_bucket_is_second_to_last_param() -> None:
+    """
+    given no optional filters,
+    when _build_deck_sql,
+    then hour_bucket appears at params[-2] (immediately before OFFSET), because
+         the md5 ORDER BY clause with its hour_bucket operand follows WHERE in
+         the SQL text. If hour_bucket leaks into an earlier WHERE position it
+         binds to a UUID column and the query crashes at execution time.
+    """
+    mod = _import_handler()
+    hour_bucket = 777777
+    _sql, params = mod._build_deck_sql(
+        user_id=_UUID_REQUESTER,
+        user_sex="Male",
+        hour_bucket=hour_bucket,
+        offset=0,
+    )
+    # hour_bucket must be the SECOND-to-last param (offset is always last).
+    assert params[-2] == hour_bucket, (
+        f"hour_bucket must bind to the md5 ORDER BY operand (second-to-last "
+        f"param), got params={params!r}"
+    )
+    # Every WHERE-position param must be the UUID string, not hour_bucket.
+    # Positions 0, 1, 2 are self-exclusion + block_filter ×2 — all user_id.
+    for i in (0, 1, 2):
+        assert params[i] == _UUID_REQUESTER, (
+            f"params[{i}] must be the requester user_id (UUID) — got {params[i]!r}"
+        )
+
+
+def test_given_filters_when_build_deck_sql_then_hour_bucket_still_last_before_offset() -> None:
+    """
+    given optional WHERE filters (countries/religion/age),
+    when _build_deck_sql,
+    then hour_bucket still binds to the ORDER BY md5 operand at params[-2],
+         AFTER the filter params that sit between WHERE and ORDER BY.
+    """
+    mod = _import_handler()
+    hour_bucket = 888888
+    _sql, params = mod._build_deck_sql(
+        user_id=_UUID_REQUESTER,
+        user_sex="Male",
+        hour_bucket=hour_bucket,
+        offset=0,
+        filters={
+            "countries": ["GB", "PK"],
+            "religion": "Islam",
+            "age_min": 22,
+            "age_max": 35,
+        },
+    )
+    assert params[-2] == hour_bucket, (
+        f"hour_bucket must still bind to the md5 ORDER BY operand after "
+        f"filter params are appended, got params={params!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Section E — hour_bucket cursor advance on exhaustion
 # ---------------------------------------------------------------------------
 
