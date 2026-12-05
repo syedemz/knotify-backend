@@ -768,22 +768,30 @@ def _build_deck_sql(
       - When filter_prefs is None or {}, the pure-shuffle path is taken and
         no tier column is emitted.
 
-    Parameter order in the returned tuple:
-      1. user_id  (ORDER BY md5 — first concat operand)
-      2. hour_bucket (ORDER BY md5 — third concat operand, cast to text in SQL)
-      3. self-exclusion (user_id — dv.user_id != %s::uuid)
-      4. block_filter first %s  (user_id — blocked_id direction)
-      5. block_filter second %s (user_id — blocker_id direction)
-      6. (optional) countries array     if filters present
-      7. (optional) religion string     if filters present
-      8. (optional) age_min int         if filters present
-      9. (optional) age_max int         if filters present
+    Parameter order in the returned tuple — MUST match the %s positions as they
+    appear in the SQL text (WHERE, then ORDER BY, then OFFSET), NOT grouped by
+    logical clause. psycopg2 binds params positionally against each %s in text
+    order; mismatching here silently binds the wrong value to each placeholder
+    (e.g. hour_bucket to a UUID column → postgres "operator does not exist:
+    uuid = integer").
+
+      1. self-exclusion (user_id — dv.user_id != %s::uuid)
+      2. block_filter first %s  (user_id — blocked_id direction)
+      3. block_filter second %s (user_id — blocker_id direction)
+      4. (optional) countries array     if filters present
+      5. (optional) religion string     if filters present
+      6. (optional) age_min int         if filters present
+      7. (optional) age_max int         if filters present
+      8. user_id  (ORDER BY md5 — first concat operand)
+      9. hour_bucket (ORDER BY md5 — third concat operand, cast to text in SQL)
       10. offset int (OFFSET clause)
     """
     bf = block_filter("dv.user_id")
 
-    # md5 ORDER BY params: requester user_id (text) and hour_bucket (cast in SQL)
-    params: list[Any] = [user_id, hour_bucket, user_id, user_id, user_id]
+    # WHERE params (positions 1–3): self-exclusion + block_filter ×2.
+    # ORDER BY / OFFSET params are appended AFTER the optional filter params
+    # below so the final tuple matches the SQL text order.
+    params: list[Any] = [user_id, user_id, user_id]
 
     where_clauses = [
         "dv.sex != current_setting('app.requesting_user_sex', true)",
@@ -808,6 +816,12 @@ def _build_deck_sql(
 
         where_clauses.append("dv.age <= %s")
         params.append(age_max)
+
+    # ORDER BY md5 params: requester user_id (text) and hour_bucket (cast in SQL).
+    # Must come after any filter params because the ORDER BY clause follows the
+    # WHERE clause in the SQL text.
+    params.append(user_id)
+    params.append(hour_bucket)
 
     params.append(offset)
 

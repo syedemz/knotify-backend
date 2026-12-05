@@ -678,14 +678,20 @@ def _handle_send_message(event: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _decode_room(item: dict) -> dict:
+def _decode_room(item: dict, unread_count: int = 0) -> dict:
     """Decode a DynamoDB ChatRooms item dict into a plain Python dict.
 
     Maps DynamoDB typed values ({S: ...}, {BOOL: ...}) to bare Python types
     and applies the camelCase field names from schema.graphql's ChatRoom type.
 
     Args:
-        item: A single ChatRooms DynamoDB item returned by GetItem or BatchGetItem.
+        item:         A single ChatRooms DynamoDB item returned by GetItem or
+                      BatchGetItem.
+        unread_count: Unread signal (0/1) for the requesting user, computed by
+                      the caller using the caller's membership row. Defaults
+                      to 0 for callsites (createOrGetRoom) where the caller is
+                      a participant that just created / entered the room and
+                      has no unread activity.
 
     Returns:
         ChatRoom dict with camelCase keys matching the GraphQL type.
@@ -705,7 +711,49 @@ def _decode_room(item: dict) -> dict:
         "deactivatedAt": item.get("deactivated_at", {}).get("S"),
         "deactivatedBy": item.get("deactivated_by", {}).get("S"),
         "reactivatedAt": item.get("reactivated_at", {}).get("S"),
+        "unreadCount": unread_count,
     }
+
+
+def _compute_unread_count(room: dict, caller_id: str, membership: dict) -> int:
+    """Compute the 0/1 unread signal for a room from the caller's perspective.
+
+    Returns 1 when the room has a last message that was NOT sent by the caller
+    AND the caller's membership `last_read_at` cursor is earlier than the room's
+    `last_message_at`. Otherwise returns 0.
+
+    This is a binary indicator (not a true unread-message count) kept small on
+    purpose: the frontend sums `unreadCount` across rooms to drive the chat-tab
+    badge — summing 0/1 gives "number of rooms with unread activity", which
+    matches the badge UX in phase 17. A real per-room message count would
+    require a ChatMessages GSI query per room (TODO follow-up).
+
+    Args:
+        room:       A decoded ChatRoom dict (camelCase keys, as returned by
+                    `_decode_room`).
+        caller_id:  The requesting user's Cognito sub.
+        membership: The caller's ChatRoomMembership DynamoDB item (typed shape,
+                    e.g. {"last_read_at": {"S": "..."}, ...}). May be empty if
+                    the membership row has not yet been written by markAsRead.
+
+    Returns:
+        1 if there is an unread message from the other participant, else 0.
+    """
+    last_message_at: str | None = room.get("lastMessageAt")
+    if not last_message_at:
+        return 0
+
+    last_sender: str | None = room.get("lastMessageSenderId")
+    if last_sender == caller_id:
+        # The latest activity is the caller's own message; nothing unread.
+        return 0
+
+    last_read_at: str = membership.get("last_read_at", {}).get("S", "")
+    # ISO-8601 timestamps are lexicographically comparable. Treat missing
+    # last_read_at as "never read" → unread when a message exists.
+    if last_read_at >= last_message_at:
+        return 0
+    return 1
 
 
 def _handle_list_my_rooms(event: dict) -> list:
@@ -742,9 +790,15 @@ def _handle_list_my_rooms(event: dict) -> list:
     if not membership_items:
         return []
 
-    room_ids: list[str] = [
-        item["room_id"]["S"] for item in membership_items if "room_id" in item
-    ]
+    # Build a (room_id → membership item) map so _compute_unread_count can read
+    # the caller's last_read_at cursor for each room in O(1).
+    membership_by_room: dict[str, dict] = {
+        item["room_id"]["S"]: item
+        for item in membership_items
+        if "room_id" in item
+    }
+
+    room_ids: list[str] = list(membership_by_room.keys())
 
     if not room_ids:
         return []
@@ -764,11 +818,18 @@ def _handle_list_my_rooms(event: dict) -> list:
     # blocks Lambda (_deactivate_chat_room) or the deactivate_chat_rooms Step Functions
     # task; both write status='deactivated'. Rooms without an explicit status are
     # treated as active (pre-schema items are always active by construction).
-    rooms = [
-        _decode_room(item)
-        for item in room_items
-        if item.get("status", {}).get("S", "active") == "active"
-    ]
+    #
+    # unreadCount is computed per room from the caller's membership row — see
+    # _compute_unread_count for the 0/1 indicator semantics used by the
+    # phase-17 chat-tab badge.
+    rooms: list[dict] = []
+    for item in room_items:
+        if item.get("status", {}).get("S", "active") != "active":
+            continue
+        decoded = _decode_room(item)
+        membership = membership_by_room.get(decoded["roomId"], {})
+        decoded["unreadCount"] = _compute_unread_count(decoded, caller_id, membership)
+        rooms.append(decoded)
 
     # 3. Sort by last_message_at descending.
     #    Rooms with no last_message_at (never received a message) sort to the end
