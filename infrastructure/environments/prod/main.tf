@@ -1257,6 +1257,7 @@ module "push_fanout" {
   notifications_stream_arn = module.dynamodb.notifications_stream_arn
   expo_push_url            = "https://exp.host/--/api/v2/push/send"
   expo_auth_mode           = "bearer"
+  observability_layer_arn  = module.observability_layer.layer_arn
 }
 
 # ---------------------------------------------------------------------------

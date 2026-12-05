@@ -39,3 +39,8 @@ variable "expo_auth_mode" {
     error_message = "expo_auth_mode must be 'none' or 'bearer'."
   }
 }
+
+variable "observability_layer_arn" {
+  description = "ARN of the knotify observability Lambda layer. The layer supplies the `requests` package (used to POST to the Expo Push API) which build_package.py filters out of the zip when the layer's manifest claims it. Without attaching the layer here the Lambda crashes on cold start with `No module named 'requests'`."
+  type        = string
+}
