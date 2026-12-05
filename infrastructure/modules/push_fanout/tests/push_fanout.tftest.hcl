@@ -33,6 +33,14 @@ mock_provider "aws" {
   }
 }
 
+# File-level variables shared by every run block below. Terraform allows
+# run-level `variables { ... }` to override or extend this set, so individual
+# runs still populate their per-case function_name / role_arn / stream ARNs
+# while the always-required `observability_layer_arn` is set once here.
+variables {
+  observability_layer_arn = "arn:aws:lambda:eu-central-1:123456789012:layer:knotify-observability-test:1"
+}
+
 # ---------------------------------------------------------------------------
 # Test 1: Lambda is created with ARM64 architecture
 # ---------------------------------------------------------------------------
