@@ -1855,6 +1855,7 @@ module "can_request" {
   filename       = "${path.module}/../../../build/can_request.zip"
   role_arn       = module.iam_roles.role_arns["can_request_reader"]
   db_secret_name = "knotify-${var.environment}-app-user-credential"
+  edge_secret    = module.cloudfront.edge_secret
 
   layers = [
     module.observability_layer.layer_arn,

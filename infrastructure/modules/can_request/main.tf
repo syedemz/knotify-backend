@@ -53,5 +53,9 @@ module "lambda" {
   environment_variables = {
     # Postgres app_user credential (Supabase in dev, Aurora in prod).
     DB_SECRET_NAME = var.db_secret_name
+    # CloudFront→origin shared secret. Handler is wrapped in @with_edge_secret,
+    # which raises EdgeSecretRequired("EDGE_SECRET env var is not configured")
+    # when this is unset — surfacing as a silent 403 to the client.
+    EDGE_SECRET = var.edge_secret
   }
 }

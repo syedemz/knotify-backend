@@ -33,6 +33,7 @@ run "can_request_lambda_planned_with_correct_attributes" {
     filename       = "/dev/null"
     role_arn       = "arn:aws:iam::123456789012:role/knotify-dev-can-request-reader"
     db_secret_name = "knotify/dev/db-credential"
+    edge_secret    = "test-edge-secret"
     layers         = []
     vpc_config     = null
   }
@@ -55,6 +56,7 @@ run "can_request_lambda_planned_with_vpc_config" {
     filename       = "/dev/null"
     role_arn       = "arn:aws:iam::123456789012:role/knotify-dev-can-request-reader"
     db_secret_name = "knotify/dev/db-credential"
+    edge_secret    = "test-edge-secret"
     layers         = []
     vpc_config = {
       subnet_ids         = ["subnet-aaaaaaaa", "subnet-bbbbbbbb"]

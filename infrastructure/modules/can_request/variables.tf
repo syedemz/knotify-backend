@@ -18,6 +18,12 @@ variable "db_secret_name" {
   type        = string
 }
 
+variable "edge_secret" {
+  description = "CloudFront → origin shared secret injected as EDGE_SECRET env var. Validated by the @with_edge_secret decorator on the handler; the decorator 403s when the env var is unset, so this is required for the can_request Lambda to accept any CloudFront-forwarded request."
+  type        = string
+  sensitive   = true
+}
+
 variable "layers" {
   description = "List of Lambda layer ARNs to attach (knotify_obs + knotify_db layers required)."
   type        = list(string)
