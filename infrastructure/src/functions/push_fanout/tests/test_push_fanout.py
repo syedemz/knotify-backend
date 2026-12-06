@@ -300,6 +300,58 @@ def test_given_chat_message_insert_when_recipient_not_muted_then_expo_called_wit
     assert body["title"] == sender_display_name
     assert body["body"] == content[:80]
     assert body["data"]["deepLink"] == f"knotify://chat/{room_id}"
+    # Frontend dispatcher routes by `type`; missing `type` sent the handler
+    # to the unknown branch and skipped the rooms-cache invalidation that
+    # drives the chat-tab badge update on foreground push arrival.
+    assert body["data"]["type"] == "chat_message"
+    assert body["data"]["room_id"] == room_id
+    assert body["data"]["sender_id"] == sender_id
+
+
+def test_given_chat_message_with_empty_cached_other_name_when_sent_then_title_falls_back(
+    mock_ddb, mock_requests_post,
+):
+    """
+    Empty / missing `cached_other_name` must not produce an empty push title:
+    Expo renders empty titles as the native app name (user-visible
+    "knotify-frontend"). The fallback sends a readable "New message" instead
+    so the lock-screen banner reads as a real notification.
+    """
+    from push_fanout import handler
+
+    room_id = "room-empty-name"
+    sender_id = "user-sender-empty"
+    recipient_id = "user-recipient-empty"
+    content = "Message with no cached sender name"
+
+    mock_ddb.get_item.side_effect = [
+        _chat_rooms_item(room_id=room_id, user_a=sender_id, user_b=recipient_id),
+        _membership_item(
+            user_id=recipient_id,
+            room_id=room_id,
+            cached_other_name="",  # ← the bug scenario
+            notifications_muted=False,
+        ),
+    ]
+    mock_ddb.query.return_value = _push_tokens_query(
+        user_id=recipient_id,
+        tokens=[("device-xyz", "ExponentPushToken[xyz]")],
+    )
+    mock_requests_post.return_value = _expo_ok_response()
+
+    record = _make_stream_record(
+        "INSERT",
+        new_image=_chat_message_image(
+            room_id=room_id, sender_id=sender_id, content=content
+        ),
+        event_source_arn=_CHAT_MESSAGES_STREAM_ARN,
+    )
+    handler.handler({"Records": [record]}, None)
+
+    _, kwargs = mock_requests_post.call_args
+    body = json.loads(kwargs["data"])
+    assert body["title"] == "New message"
+    assert body["body"] == content[:80]
 
 
 # ---------------------------------------------------------------------------
