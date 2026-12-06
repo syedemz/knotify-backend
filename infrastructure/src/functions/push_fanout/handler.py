@@ -261,11 +261,29 @@ def _handle_chat_message(new_image: dict, ddb: Any) -> None:
         )
         return
 
-    # Step 6: push to each token
+    # Step 6: push to each token.
+    #
+    # - title: falls back to a readable string if the recipient's
+    #   `cached_other_name` on ChatRoomMembership is empty (unpopulated rows
+    #   would otherwise send empty-string titles, which Expo renders as the
+    #   app name = user-visible "knotify-frontend").
+    # - body: the first 80 chars of the message content.
+    # - data.type + data.room_id + data.sender_id: required by the frontend
+    #   notificationHandlers.ts dispatcher. Previously only `deepLink` was
+    #   sent, so the dispatcher's type-switch hit the unknown branch and
+    #   returned without invalidating the rooms cache — which is why the
+    #   chat-tab badge did not update on push arrival. Keep `deepLink` for
+    #   anything that still consumes the URL form.
+    title = sender_display_name if sender_display_name else "New message"
     notification_payload = {
-        "title": sender_display_name,
-        "body": content[:80],
-        "data": {"deepLink": f"knotify://chat/{room_id}"},
+        "title": title,
+        "body": content[:80] if content else "You have a new message",
+        "data": {
+            "type": "chat_message",
+            "room_id": room_id,
+            "sender_id": sender_id,
+            "deepLink": f"knotify://chat/{room_id}",
+        },
     }
     for device_id, push_token in tokens:
         _send_expo_push(
