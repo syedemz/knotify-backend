@@ -80,6 +80,14 @@ resource "aws_lambda_event_source_mapping" "chat_messages_stream" {
   batch_size        = 10
   starting_position = "LATEST"
   enabled           = true
+
+  # Cap retries so a single poison record (schema mismatch, transient
+  # downstream outage, etc.) cannot indefinitely re-trigger the handler.
+  # Without this cap, AWS defaults to infinite retry / infinite record age
+  # and a successful push followed by a failing side-effect replays the
+  # push on every retry — surfacing as duplicate lock-screen banners.
+  maximum_retry_attempts         = 3
+  bisect_batch_on_function_error = true
 }
 
 # ---------------------------------------------------------------------------
@@ -102,4 +110,10 @@ resource "aws_lambda_event_source_mapping" "notifications_stream" {
   batch_size        = 10
   starting_position = "LATEST"
   enabled           = true
+
+  # See chat_messages_stream above for rationale. The Notifications stream
+  # bit us on 2026-12-06 — a KeyError in UpdateItem caused infinite retries
+  # and duplicate push notifications on the recipient's device.
+  maximum_retry_attempts         = 3
+  bisect_batch_on_function_error = true
 }

@@ -293,7 +293,7 @@ def _handle_chat_message(new_image: dict, ddb: Any) -> None:
             notification=notification_payload,
             ddb=ddb,
             mark_delivered=False,  # chat messages never touch Notifications table
-            notification_id=None,
+            created_at_notification_id=None,
         )
 
 
@@ -314,6 +314,13 @@ def _handle_notification(new_image: dict, ddb: Any) -> None:
     """
     recipient_id = _extract_str(new_image, "user_id")
     notification_id = _extract_str(new_image, "notification_id")
+    # Composite sort key (`<ISO8601>#<ulid>`) — same shape as ChatMessages.
+    # The Notifications table's SK is `created_at_notification_id`, NOT bare
+    # `notification_id`; using the wrong SK was returning ValidationException
+    # on the delivered-flag UpdateItem, which caused the stream consumer to
+    # fail and DynamoDB Streams to retry indefinitely — surfacing as
+    # duplicate push notifications on the recipient's device.
+    created_at_notification_id = _extract_str(new_image, "created_at_notification_id")
     notif_type = _extract_str(new_image, "type") or ""
     sender_name = _extract_str(new_image, "sender_name") or ""
 
@@ -353,7 +360,7 @@ def _handle_notification(new_image: dict, ddb: Any) -> None:
             notification=notification_payload,
             ddb=ddb,
             mark_delivered=True,
-            notification_id=notification_id,
+            created_at_notification_id=created_at_notification_id,
         )
 
 
@@ -370,7 +377,7 @@ def _send_expo_push(
     notification: dict,
     ddb: Any,
     mark_delivered: bool,
-    notification_id: str | None,
+    created_at_notification_id: str | None,
 ) -> None:
     """
     POST a single push notification to the Expo Push API.
@@ -378,6 +385,11 @@ def _send_expo_push(
     On HTTP 200:
       - If the response contains DeviceNotRegistered → delete the stale token.
       - Else if mark_delivered=True → UpdateItem Notifications SET delivered=true.
+
+    `created_at_notification_id` is the composite sort key of the Notifications
+    row (shape: `<ISO8601>#<ulid>`). The table's SK is `created_at_notification_id`,
+    not bare `notification_id`, so UpdateItem Key MUST use this field or
+    DynamoDB returns ValidationException and the stream consumer retries forever.
     """
     body = json.dumps({"to": push_token, **notification})
     headers = {"Content-Type": "application/json"}
@@ -439,12 +451,12 @@ def _send_expo_push(
         extra={"user_id": user_id, "device_id": device_id},
     )
 
-    if mark_delivered and notification_id:
+    if mark_delivered and created_at_notification_id:
         ddb.update_item(
             TableName="Notifications",
             Key={
                 "user_id": {"S": user_id},
-                "notification_id": {"S": notification_id},
+                "created_at_notification_id": {"S": created_at_notification_id},
             },
             UpdateExpression="SET delivered = :delivered",
             ExpressionAttributeValues={":delivered": {"BOOL": True}},
