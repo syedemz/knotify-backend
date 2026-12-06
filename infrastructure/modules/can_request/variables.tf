@@ -24,6 +24,12 @@ variable "edge_secret" {
   sensitive   = true
 }
 
+variable "db_env_vars" {
+  description = "DB connection env vars (SUPABASE_* / AURORA_* / DB_SECRET_ARN / USE_SUPABASE) merged into the Lambda's environment. The knotify_db layer reads these to build the psycopg2 connection — without them, the handler 500s at the first get_connection() call."
+  type        = map(string)
+  default     = {}
+}
+
 variable "layers" {
   description = "List of Lambda layer ARNs to attach (knotify_obs + knotify_db layers required)."
   type        = list(string)

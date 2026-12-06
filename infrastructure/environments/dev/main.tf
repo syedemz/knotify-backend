@@ -2043,6 +2043,7 @@ module "can_request" {
   role_arn       = module.iam_roles.role_arns["can_request_reader"]
   db_secret_name = "knotify-${var.environment}-app-user-credential"
   edge_secret    = module.cloudfront.edge_secret
+  db_env_vars    = local.db_env_vars
 
   layers = [
     module.observability_layer.layer_arn,
