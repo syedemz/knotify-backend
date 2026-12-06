@@ -110,10 +110,20 @@ def _notification_image(
     notification_id: str = "notif-001",
     notif_type: str = "friend_request_received",
     sender_name: str = "Alice",
+    created_at_notification_id: str | None = None,
 ) -> dict:
+    # Composite SK (shape: `<ISO8601>#<ulid>`). Defaults to a synthetic value
+    # derived from notification_id so existing tests still pass; new tests that
+    # need to assert the UpdateItem Key should supply an explicit SK.
+    sk = (
+        created_at_notification_id
+        if created_at_notification_id is not None
+        else f"2026-06-18T10:00:00Z#{notification_id}"
+    )
     return {
         "user_id": _s(user_id),
         "notification_id": _s(notification_id),
+        "created_at_notification_id": _s(sk),
         "type": _s(notif_type),
         "sender_name": _s(sender_name),
         "read": _bool_attr(False),
@@ -481,10 +491,22 @@ def test_given_notification_insert_when_expo_returns_200_then_delivered_flag_set
     handler.handler({"Records": [record]}, None)
 
     mock_requests_post.assert_called_once()
-    # UpdateItem must have been called with delivered=true
+    # UpdateItem must have been called with delivered=true AND the correct
+    # composite SK. Regression guard: the real Notifications table SK is
+    # `created_at_notification_id`, not `notification_id`; using the wrong
+    # key returned ValidationException at runtime and caused the DynamoDB
+    # Streams consumer to loop indefinitely, re-delivering pushes.
     mock_ddb.update_item.assert_called_once()
     update_call_kwargs = mock_ddb.update_item.call_args[1]
     assert update_call_kwargs["TableName"] == "Notifications"
+    assert set(update_call_kwargs["Key"].keys()) == {
+        "user_id",
+        "created_at_notification_id",
+    }, (
+        "UpdateItem Key must use the composite SK `created_at_notification_id`, "
+        f"got {list(update_call_kwargs['Key'].keys())}"
+    )
+    assert update_call_kwargs["Key"]["user_id"]["S"] == recipient_id
     assert ":delivered" in update_call_kwargs["ExpressionAttributeValues"]
     assert (
         update_call_kwargs["ExpressionAttributeValues"][":delivered"]["BOOL"] is True
