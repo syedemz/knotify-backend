@@ -211,7 +211,7 @@ class TestGetBlocks:
 
 
 class TestPostBlocks:
-    """POST /v1/blocks — friendship guard + Aurora txn + DynamoDB deactivation."""
+    """POST /v1/blocks — Aurora txn (block + unfriend + delete requests) + DynamoDB deactivation."""
 
     def test_given_missing_body_when_post_then_returns_400(self):
         mod = _import_handler()
@@ -248,15 +248,13 @@ class TestPostBlocks:
 
         assert response["statusCode"] == 400
 
-    def test_given_not_friends_when_post_then_returns_409_not_friends(self):
+    def test_given_not_friends_when_post_then_returns_200_and_inserts_block(self):
         """
-        When no friendship row exists between blocker and target, POST /v1/blocks
-        must return HTTP 409 with {"error": "not_friends"} and write nothing.
+        Blocking a non-friend is allowed. INSERT INTO blocks runs; the two DELETE
+        statements run too but are no-ops server-side. Response is 200.
         """
         mod = _import_handler()
         conn, cur = _make_conn()
-        # First fetchone (friendship check) returns None — not friends
-        cur.fetchone.return_value = None
 
         dynamo = _make_dynamo_client()
         event = _make_event("POST", "/v1/blocks", body={"userId": _USER_B}, user_sub=_USER_A)
@@ -269,21 +267,19 @@ class TestPostBlocks:
         ):
             response = mod.handler(event, None)
 
-        assert response["statusCode"] == 409
-        body = json.loads(response["body"])
-        assert body["error"] == "not_friends"
+        assert response["statusCode"] == 200
+        all_sql = " ".join(str(c) for c in cur.execute.call_args_list)
+        assert "INSERT INTO blocks" in all_sql
+        assert "DELETE FROM friendships" in all_sql
+        assert "DELETE FROM friend_requests" in all_sql
 
-        # DynamoDB must NOT be called when Aurora rejects the block
-        dynamo.update_item.assert_not_called()
-
-    def test_given_not_friends_when_post_then_aurora_not_written(self):
+    def test_given_pending_request_when_post_then_request_deleted_and_block_inserted(self):
         """
-        The blocks table must remain unchanged when the friendship guard fires.
-        Verified by asserting no INSERT INTO blocks was executed.
+        Blocking a user with a pending incoming friend_request must delete the
+        request (both directions) and insert the block, in a single transaction.
         """
         mod = _import_handler()
         conn, cur = _make_conn()
-        cur.fetchone.return_value = None  # no friendship row
 
         dynamo = _make_dynamo_client()
         event = _make_event("POST", "/v1/blocks", body={"userId": _USER_B}, user_sub=_USER_A)
@@ -294,10 +290,67 @@ class TestPostBlocks:
             patch.dict(os.environ, {"EDGE_SECRET": _EDGE_SECRET, "DB_SECRET_NAME": "x",
                                     "TABLE_CHAT_ROOMS": "ChatRooms"}),
         ):
-            mod.handler(event, None)
+            response = mod.handler(event, None)
 
-        insert_calls = [c for c in cur.execute.call_args_list if "INSERT INTO blocks" in str(c)]
-        assert insert_calls == [], "INSERT INTO blocks must not execute when not friends"
+        assert response["statusCode"] == 200
+        # Friendship SELECT is gone — no SELECT 1 FROM friendships should run.
+        select_friendship_calls = [
+            c for c in cur.execute.call_args_list if "SELECT 1 FROM friendships" in str(c)
+        ]
+        assert select_friendship_calls == [], (
+            "friendship guard SELECT was removed; block flow must not query it"
+        )
+        # DELETE FROM friend_requests must run so the pending inbound request is gone.
+        delete_fr_calls = [
+            c for c in cur.execute.call_args_list if "DELETE FROM friend_requests" in str(c)
+        ]
+        assert delete_fr_calls, "block must delete any pending friend_requests between the pair"
+
+    def test_given_already_blocked_when_post_then_idempotent(self):
+        """
+        Re-blocking an already-blocked user must not raise. ON CONFLICT DO NOTHING
+        on the INSERT handles the duplicate-PK case server-side.
+        """
+        mod = _import_handler()
+        conn, cur = _make_conn()
+
+        dynamo = _make_dynamo_client()
+        event = _make_event("POST", "/v1/blocks", body={"userId": _USER_B}, user_sub=_USER_A)
+
+        with (
+            patch.object(mod, "_get_conn", return_value=conn),
+            patch.object(mod, "_get_dynamo", return_value=dynamo),
+            patch.dict(os.environ, {"EDGE_SECRET": _EDGE_SECRET, "DB_SECRET_NAME": "x",
+                                    "TABLE_CHAT_ROOMS": "ChatRooms"}),
+        ):
+            response = mod.handler(event, None)
+
+        assert response["statusCode"] == 200
+        insert_sql = " ".join(
+            str(c) for c in cur.execute.call_args_list if "INSERT INTO blocks" in str(c)
+        )
+        assert "ON CONFLICT" in insert_sql, "INSERT must use ON CONFLICT DO NOTHING"
+
+    def test_given_self_block_when_post_then_returns_400(self):
+        """
+        A user cannot block themselves. Body userId == caller sub → 400.
+        """
+        mod = _import_handler()
+        conn, cur = _make_conn()
+        dynamo = _make_dynamo_client()
+        event = _make_event("POST", "/v1/blocks", body={"userId": _USER_A}, user_sub=_USER_A)
+
+        with (
+            patch.object(mod, "_get_conn", return_value=conn),
+            patch.object(mod, "_get_dynamo", return_value=dynamo),
+            patch.dict(os.environ, {"EDGE_SECRET": _EDGE_SECRET, "DB_SECRET_NAME": "x",
+                                    "TABLE_CHAT_ROOMS": "ChatRooms"}),
+        ):
+            response = mod.handler(event, None)
+
+        assert response["statusCode"] == 400
+        body = json.loads(response["body"])
+        assert body["error"] == "cannot_block_self"
 
     def test_given_friends_when_post_then_returns_200(self):
         """
