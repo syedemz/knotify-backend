@@ -127,12 +127,23 @@ DELETE FROM blocks
 WHERE blocker_id = %s::uuid AND blocked_id = %s::uuid
 """
 
-# Fetch the caller's block list
+# Fetch the caller's block list, enriched with a lightweight profile snapshot
+# so the frontend Blocked grid (story 17.F4.6) can render each row without a
+# secondary profile fetch per card. `blocked_id` is aliased to `user_id` to
+# match the frontend `BlockedUser` contract.
 _SELECT_BLOCKS_SQL = """
-SELECT blocked_id, created_at
-FROM blocks
-WHERE blocker_id = %s::uuid
-ORDER BY created_at DESC
+SELECT
+    b.blocked_id AS user_id,
+    b.created_at,
+    u.first_name,
+    u.last_name,
+    u.photo_url,
+    u.age,
+    u.job_title
+FROM blocks b
+LEFT JOIN users u ON u.user_id = b.blocked_id
+WHERE b.blocker_id = %s::uuid
+ORDER BY b.created_at DESC
 """
 
 
@@ -304,7 +315,14 @@ def _handle_get_blocks(event: dict, user_id: str, user_sex: str) -> dict:
     """
     GET /v1/blocks — return the list of users the caller has blocked.
 
-    Returns a JSON array of {blocked_id, created_at} objects.
+    Each row is enriched via LEFT JOIN on users with a lightweight profile
+    snapshot so the frontend Blocked grid can render name/photo/age/job
+    without a secondary profile fetch per card. `blocked_id` is aliased to
+    `user_id` to match the frontend `BlockedUser` contract.
+
+    Shape:
+        {"blocks": [{user_id, created_at, first_name, last_name,
+                     photo_url, age, job_title}, ...]}
     """
     conn = _get_conn()
     try:
