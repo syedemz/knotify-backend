@@ -32,7 +32,7 @@ Acceptance criteria tested:
       processed record-by-record in order (dispatch based on stream source
       or event structure).
 
-  H.  ChatMessages INSERT: title is recipient's ChatRoomMembership.cached_other_name
+  H.  ChatMessages INSERT: title is the sender first name (Postgres); falls back to cached_other_name
       (which holds the sender's display name from the recipient's perspective).
 
   I.  Chat messages do NOT write a Notifications row (§5.4.2 explicit rule).
@@ -111,6 +111,8 @@ def _notification_image(
     notif_type: str = "friend_request_received",
     sender_name: str = "Alice",
     created_at_notification_id: str | None = None,
+    sender_user_id: str | None = "actor-default",
+    payload: dict | None = None,
 ) -> dict:
     # Composite SK (shape: `<ISO8601>#<ulid>`). Defaults to a synthetic value
     # derived from notification_id so existing tests still pass; new tests that
@@ -120,7 +122,7 @@ def _notification_image(
         if created_at_notification_id is not None
         else f"2026-06-18T10:00:00Z#{notification_id}"
     )
-    return {
+    image = {
         "user_id": _s(user_id),
         "notification_id": _s(notification_id),
         "created_at_notification_id": _s(sk),
@@ -129,6 +131,11 @@ def _notification_image(
         "read": _bool_attr(False),
         "delivered": _bool_attr(False),
     }
+    if sender_user_id is not None:
+        image["sender_user_id"] = _s(sender_user_id)
+    if payload is not None:
+        image["payload"] = _s(json.dumps(payload))
+    return image
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +256,53 @@ def mock_ddb():
         yield mock_client
 
 
+class FakeUsersTable:
+    """Fake Postgres `users` table: user_id -> first_name (seed via `names`)."""
+
+    def __init__(self) -> None:
+        self.names: dict[str, str | None] = {}
+        self.rls_calls: list[tuple[str, str]] = []
+        self.lookups: list[str] = []
+        self.get_connection = MagicMock()
+
+
+@pytest.fixture(autouse=True)
+def users_table(monkeypatch):
+    """Patch the handler's connection factory + knotify_db.rls_context so the
+    real lookup SQL path runs against a cursor double."""
+    from contextlib import contextmanager
+
+    import knotify_db
+    from push_fanout import handler
+
+    table = FakeUsersTable()
+    cursor = MagicMock()
+    cursor.__enter__.return_value = cursor
+
+    def _execute(sql, params):
+        table.lookups.append(params[0])
+        cursor.fetchone.return_value = (
+            (table.names[params[0]],) if params[0] in table.names else None
+        )
+
+    cursor.execute.side_effect = _execute
+    conn = MagicMock()
+    conn.cursor.return_value = cursor
+    conn.closed = False
+    table.get_connection.return_value = conn
+
+    @contextmanager
+    def _rls(connection, user_id, user_sex):
+        table.rls_calls.append((user_id, user_sex))
+        yield
+
+    monkeypatch.setattr(handler, "_DB_SECRET_NAME", "knotify-test-app-user-credential")
+    monkeypatch.setattr(handler, "_conn", None)
+    monkeypatch.setattr(knotify_db, "rls_context", _rls)
+    monkeypatch.setattr(knotify_db, "get_connection", table.get_connection)
+    return table
+
+
 @pytest.fixture()
 def mock_requests_post():
     """Patch requests.post so no real HTTP calls are made to Expo."""
@@ -262,7 +316,7 @@ def mock_requests_post():
 
 
 def test_given_chat_message_insert_when_recipient_not_muted_then_expo_called_with_correct_payload(
-    mock_ddb, mock_requests_post
+    mock_ddb, mock_requests_post, users_table
 ):
     """
     AC-A: ChatMessages INSERT triggers Expo POST with:
@@ -276,6 +330,7 @@ def test_given_chat_message_insert_when_recipient_not_muted_then_expo_called_wit
     sender_id = "user-sender"
     recipient_id = "user-recipient"
     sender_display_name = "Alice"
+    users_table.names[sender_id] = "Alice"
     content = "Hello world, this is a chat message."
 
     # ChatRooms GetItem: user_a=sender, user_b=recipient
@@ -308,7 +363,7 @@ def test_given_chat_message_insert_when_recipient_not_muted_then_expo_called_wit
     body = json.loads(kwargs["data"])
     assert body["to"] == "ExponentPushToken[abc]"
     assert body["title"] == sender_display_name
-    assert body["body"] == content[:80]
+    assert body["body"] == content
     assert body["data"]["deepLink"] == f"knotify://chat/{room_id}"
     # Frontend dispatcher routes by `type`; missing `type` sent the handler
     # to the unknown branch and skipped the rooms-cache invalidation that
@@ -318,30 +373,22 @@ def test_given_chat_message_insert_when_recipient_not_muted_then_expo_called_wit
     assert body["data"]["sender_id"] == sender_id
 
 
-def test_given_chat_message_with_empty_cached_other_name_when_sent_then_title_falls_back(
-    mock_ddb, mock_requests_post,
+def test_given_sender_missing_in_db_and_no_cached_name_when_chat_sent_then_title_is_someone(
+    mock_ddb, mock_requests_post, users_table
 ):
     """
-    Empty / missing `cached_other_name` must not produce an empty push title:
-    Expo renders empty titles as the native app name (user-visible
-    "knotify-frontend"). The fallback sends a readable "New message" instead
-    so the lock-screen banner reads as a real notification.
+    Nothing in Postgres and no cached_other_name (the row is never populated by
+    chat_resolver) -> generic "Someone"; never an empty title, never "New message".
     """
     from push_fanout import handler
 
     room_id = "room-empty-name"
     sender_id = "user-sender-empty"
     recipient_id = "user-recipient-empty"
-    content = "Message with no cached sender name"
 
     mock_ddb.get_item.side_effect = [
         _chat_rooms_item(room_id=room_id, user_a=sender_id, user_b=recipient_id),
-        _membership_item(
-            user_id=recipient_id,
-            room_id=room_id,
-            cached_other_name="",  # ← the bug scenario
-            notifications_muted=False,
-        ),
+        _membership_row_without_cached_name(recipient_id, room_id),
     ]
     mock_ddb.query.return_value = _push_tokens_query(
         user_id=recipient_id,
@@ -352,7 +399,7 @@ def test_given_chat_message_with_empty_cached_other_name_when_sent_then_title_fa
     record = _make_stream_record(
         "INSERT",
         new_image=_chat_message_image(
-            room_id=room_id, sender_id=sender_id, content=content
+            room_id=room_id, sender_id=sender_id, content="hello there"
         ),
         event_source_arn=_CHAT_MESSAGES_STREAM_ARN,
     )
@@ -360,16 +407,21 @@ def test_given_chat_message_with_empty_cached_other_name_when_sent_then_title_fa
 
     _, kwargs = mock_requests_post.call_args
     body = json.loads(kwargs["data"])
-    assert body["title"] == "New message"
-    assert body["body"] == content[:80]
+    assert body["title"] == "Someone"
+    assert body["body"] == "hello there"
+
+
+def _membership_row_without_cached_name(user_id: str, room_id: str) -> dict:
+    """chat_resolver creates membership rows with only (user_id, room_id)."""
+    return {"Item": {"user_id": _s(user_id), "room_id": _s(room_id)}}
 
 
 # ---------------------------------------------------------------------------
-# Test H: title comes from recipient's cached_other_name (sender's name)
+# Test H: DB lookup miss falls back to recipient's cached_other_name
 # ---------------------------------------------------------------------------
 
 
-def test_given_chat_message_insert_when_sender_is_user_b_then_title_from_recipient_membership(
+def test_given_sender_missing_in_db_when_cached_other_name_set_then_title_uses_cached_name(
     mock_ddb, mock_requests_post
 ):
     """
@@ -783,53 +835,269 @@ def test_given_multiple_tokens_for_recipient_when_notification_inserted_then_exp
 
 
 # ---------------------------------------------------------------------------
-# Test: body truncated to 80 chars
+# System push text: first name from Postgres, per type
 # ---------------------------------------------------------------------------
 
 
-def test_given_long_message_content_when_chat_message_insert_then_body_truncated_to_80_chars(
-    mock_ddb, mock_requests_post
-):
-    """
-    AC-A: body = first 80 chars of message content (not the full message).
-    """
+def _run_chat(mock_ddb, mock_requests_post, *, sender_id="user-sender", cached="Stale", content="Yy"):
     from push_fanout import handler
 
-    room_id = "room-long"
-    sender_id = "user-s"
-    recipient_id = "user-r"
-    long_content = "A" * 200
-
+    room_id, recipient_id = "room-1", "user-recipient"
     mock_ddb.get_item.side_effect = [
         _chat_rooms_item(room_id=room_id, user_a=sender_id, user_b=recipient_id),
-        _membership_item(
-            user_id=recipient_id,
-            room_id=room_id,
-            cached_other_name="Sender",
-            notifications_muted=False,
-        ),
+        _membership_item(user_id=recipient_id, room_id=room_id, cached_other_name=cached),
     ]
-    mock_ddb.query.return_value = _push_tokens_query(
-        user_id=recipient_id,
-        tokens=[("device-001", "ExponentPushToken[trunc]")],
-    )
+    mock_ddb.query.return_value = _push_tokens_query(user_id=recipient_id)
     mock_requests_post.return_value = _expo_ok_response()
-
     record = _make_stream_record(
         "INSERT",
-        new_image=_chat_message_image(
-            room_id=room_id, sender_id=sender_id, content=long_content
-        ),
+        new_image=_chat_message_image(room_id=room_id, sender_id=sender_id, content=content),
         event_source_arn=_CHAT_MESSAGES_STREAM_ARN,
     )
     handler.handler({"Records": [record]}, None)
-
     _, kwargs = mock_requests_post.call_args
-    body = json.loads(kwargs["data"])
-    assert len(body["body"]) == 80, (
-        f"Expected body length 80, got {len(body['body'])}"
+    return json.loads(kwargs["data"])
+
+
+def test_given_chat_message_when_db_has_first_name_then_it_wins_over_cached_name(
+    mock_ddb, mock_requests_post, users_table
+):
+    users_table.names["user-sender"] = "Aisha"
+    body = _run_chat(mock_ddb, mock_requests_post, cached="Stale")
+    assert body["title"] == "Aisha"
+    assert body["body"] == "Yy"
+
+
+def test_given_chat_message_then_lookup_is_by_sender_id_with_own_row_rls_context(
+    mock_ddb, mock_requests_post, users_table
+):
+    users_table.names["user-sender"] = "Aisha"
+    _run_chat(mock_ddb, mock_requests_post)
+    assert users_table.lookups == ["user-sender"]
+    # Own-row RLS context for the actor (policy: user_id = requesting_user_id).
+    assert users_table.rls_calls == [("user-sender", "")]
+
+
+def test_given_chat_message_then_exact_expo_json(mock_ddb, mock_requests_post, users_table):
+    users_table.names["user-sender"] = "Aisha"
+    body = _run_chat(mock_ddb, mock_requests_post)
+    assert body == {
+        "to": "ExponentPushToken[abc]",
+        "title": "Aisha",
+        "body": "Yy",
+        "sound": "default",
+        "priority": "high",
+        "channelId": "messages",
+        "data": {
+            "type": "chat_message",
+            "room_id": "room-1",
+            "sender_id": "user-sender",
+            "deepLink": "knotify://chat/room-1",
+        },
+    }
+
+
+def test_given_long_message_then_body_truncated_to_100_chars_with_ellipsis(
+    mock_ddb, mock_requests_post, users_table
+):
+    users_table.names["user-sender"] = "Aisha"
+    body = _run_chat(mock_ddb, mock_requests_post, content="A" * 300)
+    assert body["body"] == "A" * 99 + "…"
+    assert len(body["body"]) == 100
+
+
+def test_given_message_of_exactly_100_chars_then_not_truncated(
+    mock_ddb, mock_requests_post, users_table
+):
+    users_table.names["user-sender"] = "Aisha"
+    body = _run_chat(mock_ddb, mock_requests_post, content="B" * 100)
+    assert body["body"] == "B" * 100
+
+
+def test_given_emoji_message_when_truncated_then_no_broken_characters(
+    mock_ddb, mock_requests_post, users_table
+):
+    users_table.names["user-sender"] = "Aisha"
+    body = _run_chat(mock_ddb, mock_requests_post, content="\U0001F600" * 300)
+    assert body["body"] == "\U0001F600" * 99 + "…"
+    body["body"].encode("utf-8")  # raises on lone surrogates
+
+
+def test_given_empty_message_content_then_body_is_not_empty(
+    mock_ddb, mock_requests_post, users_table
+):
+    users_table.names["user-sender"] = "Aisha"
+    body = _run_chat(mock_ddb, mock_requests_post, content="")
+    assert body["body"]
+
+
+def test_given_db_lookup_raises_when_chat_sent_then_falls_back_and_still_pushes(
+    mock_ddb, mock_requests_post, users_table
+):
+    users_table.get_connection.side_effect = RuntimeError("db unreachable")
+    body = _run_chat(mock_ddb, mock_requests_post, cached="Stale")
+    assert body["title"] == "Stale"
+    assert body["body"] == "Yy"
+
+
+def test_given_db_unavailable_when_batch_has_many_records_then_db_attempted_once(
+    mock_ddb, mock_requests_post, users_table
+):
+    from push_fanout import handler
+
+    users_table.get_connection.side_effect = RuntimeError("db unreachable")
+    mock_ddb.query.return_value = _push_tokens_query(user_id="user-recipient")
+    mock_requests_post.return_value = _expo_ok_response()
+    records = [
+        _make_stream_record(
+            "INSERT",
+            new_image=_notification_image(
+                notification_id=f"n{i}", sender_user_id=f"actor-{i}"
+            ),
+            event_source_arn=_NOTIFICATIONS_STREAM_ARN,
+        )
+        for i in range(3)
+    ]
+    handler.handler({"Records": records}, None)
+    assert users_table.get_connection.call_count == 1
+    assert mock_requests_post.call_count == 3
+
+
+def _run_notification(mock_ddb, mock_requests_post, image):
+    from push_fanout import handler
+
+    mock_ddb.query.return_value = _push_tokens_query(user_id="user-recipient")
+    mock_requests_post.return_value = _expo_ok_response()
+    record = _make_stream_record(
+        "INSERT", new_image=image, event_source_arn=_NOTIFICATIONS_STREAM_ARN
     )
-    assert body["body"] == "A" * 80
+    handler.handler({"Records": [record]}, None)
+    _, kwargs = mock_requests_post.call_args
+    return json.loads(kwargs["data"])
+
+
+def test_given_friend_request_received_then_exact_expo_json(
+    mock_ddb, mock_requests_post, users_table
+):
+    users_table.names["actor-1"] = "Zara"
+    body = _run_notification(
+        mock_ddb,
+        mock_requests_post,
+        _notification_image(
+            notification_id="notif-001",
+            notif_type="friend_request_received",
+            sender_name="OldName",
+            sender_user_id="actor-1",
+        ),
+    )
+    assert body == {
+        "to": "ExponentPushToken[abc]",
+        "title": "Zara",
+        "body": "Zara has sent you a connection request",
+        "sound": "default",
+        "priority": "high",
+        "channelId": "connections",
+        "data": {
+            "notificationId": "notif-001",
+            "type": "friend_request_received",
+            "user_id": "actor-1",
+        },
+    }
+
+
+def test_given_friend_request_accepted_then_exact_expo_json_with_room_id(
+    mock_ddb, mock_requests_post, users_table
+):
+    users_table.names["actor-2"] = "Omar"
+    body = _run_notification(
+        mock_ddb,
+        mock_requests_post,
+        _notification_image(
+            notification_id="notif-002",
+            notif_type="friend_request_accepted",
+            sender_name="OldName",
+            sender_user_id="actor-2",
+            payload={"from_user_id": "actor-2", "from_first_name": "OldName", "room_id": "room-9"},
+        ),
+    )
+    assert body["title"] == "Omar"
+    assert body["body"] == "Omar has accepted your connection request"
+    assert body["channelId"] == "connections"
+    assert body["data"] == {
+        "notificationId": "notif-002",
+        "type": "friend_request_accepted",
+        "user_id": "actor-2",
+        "room_id": "room-9",
+    }
+
+
+def test_given_no_sender_user_id_then_actor_falls_back_to_payload_from_user_id(
+    mock_ddb, mock_requests_post, users_table
+):
+    users_table.names["payload-actor"] = "Lina"
+    body = _run_notification(
+        mock_ddb,
+        mock_requests_post,
+        _notification_image(
+            notif_type="friend_request_received",
+            sender_name="",
+            sender_user_id=None,
+            payload={"request_id": "r1", "from_user_id": "payload-actor"},
+        ),
+    )
+    assert body["title"] == "Lina"
+    assert body["data"]["user_id"] == "payload-actor"
+
+
+def test_given_db_miss_when_notification_then_stored_sender_name_then_payload_name_then_someone(
+    mock_ddb, mock_requests_post, users_table
+):
+    body = _run_notification(
+        mock_ddb,
+        mock_requests_post,
+        _notification_image(
+            notif_type="friend_request_received", sender_name="Stored", sender_user_id="ghost"
+        ),
+    )
+    assert body["title"] == "Stored"
+
+    body = _run_notification(
+        mock_ddb,
+        mock_requests_post,
+        _notification_image(
+            notif_type="friend_request_accepted",
+            sender_name="",
+            sender_user_id="ghost",
+            payload={"from_first_name": "FromPayload"},
+        ),
+    )
+    assert body["title"] == "FromPayload"
+    assert body["body"] == "FromPayload has accepted your connection request"
+
+    body = _run_notification(
+        mock_ddb,
+        mock_requests_post,
+        _notification_image(
+            notif_type="friend_request_received", sender_name="", sender_user_id="ghost"
+        ),
+    )
+    assert body["title"] == "Someone"
+    assert body["body"] == "Someone has sent you a connection request"
+
+
+def test_given_db_secret_not_configured_then_lookup_skipped_and_fallback_used(
+    mock_ddb, mock_requests_post, users_table, monkeypatch
+):
+    from push_fanout import handler
+
+    monkeypatch.setattr(handler, "_DB_SECRET_NAME", "")
+    body = _run_notification(
+        mock_ddb,
+        mock_requests_post,
+        _notification_image(notif_type="friend_request_received", sender_name="Stored"),
+    )
+    users_table.get_connection.assert_not_called()
+    assert body["title"] == "Stored"
 
 
 # ---------------------------------------------------------------------------

@@ -24,7 +24,15 @@ terraform {
 # layer's manifest declares `requests` as layer-provided, so build_package.py
 # FILTERS IT OUT of this function's zip. If we don't attach the layer here,
 # the Lambda crashes at cold-start with `ImportError: No module named 'requests'`.
-# This Lambda does NOT connect to Aurora and does NOT need the db layer.
+# The db layer (knotify_db + psycopg2) is also attached: the Lambda looks up the
+# actor's current users.first_name in Postgres to build the push title.
+#
+# DB reachability: the Lambda stays OUTSIDE the VPC. With Supabase (dev) the
+# pooler is public, so the lookup works. With Aurora (prod) the cluster is in
+# private subnets and unreachable from here; PGCONNECT_TIMEOUT caps the wasted
+# time and the handler falls back to the stored sender name / "Someone".
+# Moving the Lambda into the VPC would blackhole Expo (hotfix #106) unless a
+# NAT gateway exists.
 #
 # Architecture: ARM64 (Graviton2) — consistent with all other Lambda functions.
 # Timeout: 30s — each invocation may POST to Expo for multiple tokens in sequence.
@@ -39,11 +47,18 @@ module "lambda" {
   role_arn      = var.role_arn
   architectures = ["arm64"]
   timeout       = 30
-  layers        = [var.observability_layer_arn]
+  layers        = [var.observability_layer_arn, var.db_layer_arn]
 
   # No vpc_config — Lambda runs OUTSIDE the VPC (see placement note above).
 
-  environment_variables = {
+  environment_variables = merge(var.db_env_vars, {
+    # Postgres app_user credential for the actor first-name lookup.
+    DB_SECRET_NAME = var.db_secret_name
+
+    # libpq connect timeout (seconds): fail fast when Postgres is unreachable
+    # (prod/Aurora, from outside the VPC) so a stream batch is not stalled.
+    PGCONNECT_TIMEOUT = "3"
+
     # Expo Push API HTTPS endpoint. Overridable in tests via EXPO_PUSH_URL env var.
     EXPO_PUSH_URL = var.expo_push_url
 
@@ -56,7 +71,7 @@ module "lambda" {
     # processing path (ChatMessages vs Notifications) by comparing eventSourceARN.
     CHAT_MESSAGES_STREAM_ARN = var.chat_messages_stream_arn
     NOTIFICATIONS_STREAM_ARN = var.notifications_stream_arn
-  }
+  })
 }
 
 # ---------------------------------------------------------------------------
