@@ -138,6 +138,7 @@ SELECT
     u.first_name,
     u.last_name,
     u.photo_url,
+    u.sex,
     u.age,
     u.job_title
 FROM blocks b
@@ -322,7 +323,7 @@ def _handle_get_blocks(event: dict, user_id: str, user_sex: str) -> dict:
 
     Shape:
         {"blocks": [{user_id, created_at, first_name, last_name,
-                     photo_url, age, job_title}, ...]}
+                     photo_url, sex, age, job_title}, ...]}
     """
     conn = _get_conn()
     try:
