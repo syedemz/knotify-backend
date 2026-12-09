@@ -160,11 +160,21 @@ def _other_dynamo_exc() -> _FakeDynamoClientError:
 class TestGetBlocks:
     """GET /v1/blocks — returns the block list for the authenticated user."""
 
+    _ENRICHED_DESC = [
+        ("user_id",),
+        ("created_at",),
+        ("first_name",),
+        ("last_name",),
+        ("photo_url",),
+        ("age",),
+        ("job_title",),
+    ]
+
     def test_given_no_blocks_when_get_then_returns_empty_list(self):
         mod = _import_handler()
         conn, cur = _make_conn()
         cur.fetchall.return_value = []
-        cur.description = [("blocked_id",), ("created_at",)]
+        cur.description = self._ENRICHED_DESC
 
         dynamo = _make_dynamo_client()
         event = _make_event("GET", "/v1/blocks", user_sub=_USER_A)
@@ -181,12 +191,14 @@ class TestGetBlocks:
         body = json.loads(response["body"])
         assert body == {"blocks": []}
 
-    def test_given_existing_blocks_when_get_then_returns_list(self):
+    def test_given_existing_blocks_when_get_then_returns_enriched_list(self):
         mod = _import_handler()
         conn, cur = _make_conn()
-        blocked_id = str(uuid.uuid4())
-        cur.fetchall.return_value = [(blocked_id, "2026-01-01T00:00:00")]
-        cur.description = [("blocked_id",), ("created_at",)]
+        user_id = str(uuid.uuid4())
+        cur.fetchall.return_value = [
+            (user_id, "2026-01-01T00:00:00", "Emad", "Syed", "https://cdn/x.jpg", 23, "Engineer"),
+        ]
+        cur.description = self._ENRICHED_DESC
 
         dynamo = _make_dynamo_client()
         event = _make_event("GET", "/v1/blocks", user_sub=_USER_A)
@@ -202,7 +214,15 @@ class TestGetBlocks:
         assert response["statusCode"] == 200
         body = json.loads(response["body"])
         assert len(body["blocks"]) == 1
-        assert body["blocks"][0]["blocked_id"] == blocked_id
+        row = body["blocks"][0]
+        assert row["user_id"] == user_id
+        assert row["first_name"] == "Emad"
+        assert row["last_name"] == "Syed"
+        assert row["photo_url"] == "https://cdn/x.jpg"
+        assert row["age"] == 23
+        assert row["job_title"] == "Engineer"
+        # Legacy field name must not appear in the enriched response.
+        assert "blocked_id" not in row
 
 
 # ---------------------------------------------------------------------------
