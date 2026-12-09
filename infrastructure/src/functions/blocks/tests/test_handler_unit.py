@@ -166,6 +166,7 @@ class TestGetBlocks:
         ("first_name",),
         ("last_name",),
         ("photo_url",),
+        ("sex",),
         ("age",),
         ("job_title",),
     ]
@@ -196,7 +197,7 @@ class TestGetBlocks:
         conn, cur = _make_conn()
         user_id = str(uuid.uuid4())
         cur.fetchall.return_value = [
-            (user_id, "2026-01-01T00:00:00", "Emad", "Syed", "https://cdn/x.jpg", 23, "Engineer"),
+            (user_id, "2026-01-01T00:00:00", "Emad", "Syed", "https://cdn/x.jpg", "Male", 23, "Engineer"),
         ]
         cur.description = self._ENRICHED_DESC
 
@@ -219,6 +220,7 @@ class TestGetBlocks:
         assert row["first_name"] == "Emad"
         assert row["last_name"] == "Syed"
         assert row["photo_url"] == "https://cdn/x.jpg"
+        assert row["sex"] == "Male"
         assert row["age"] == 23
         assert row["job_title"] == "Engineer"
         # Legacy field name must not appear in the enriched response.
