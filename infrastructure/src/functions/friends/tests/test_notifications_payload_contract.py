@@ -143,7 +143,8 @@ def _make_accept_conn_with_request_row(req_id: str, first_name: str = "Bob"):
 
     The handler calls fetchone in this sequence:
       1. _SELECT_REQUEST_FOR_UPDATE_SQL -- (req_id, USER_A, USER_B, 'pending', ts)
-      2. _SELECT_USER_FIRST_NAME_SQL    -- (first_name,)
+      2. _SELECT_USER_IS_LIVE_SQL       -- (1,)  (sender is not soft-deleted)
+      3. _SELECT_USER_FIRST_NAME_SQL    -- (first_name,)
     """
     conn = MagicMock()
     cur = MagicMock()
@@ -154,6 +155,7 @@ def _make_accept_conn_with_request_row(req_id: str, first_name: str = "Bob"):
 
     cur.fetchone.side_effect = [
         (req_id, _USER_A, _USER_B, "pending", "2026-01-01T00:00:00Z"),  # SELECT FOR UPDATE
+        (1,),                                                             # sender is live
         (first_name,),                                                    # first_name lookup
     ]
     cur.description = [
