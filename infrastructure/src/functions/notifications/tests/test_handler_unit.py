@@ -127,6 +127,169 @@ def _dynamo_query_response(items: list[dict], last_key: dict | None = None) -> d
     return resp
 
 
+@pytest.fixture(autouse=True)
+def _no_real_database():
+    """Actor enrichment must never reach a real Postgres in unit tests."""
+    import knotify_db
+
+    with patch.object(knotify_db, "get_connection", side_effect=RuntimeError("no db in unit tests")):
+        yield
+
+
+def _make_stored_item(
+    *,
+    notification_id: str = "n-1",
+    notif_type: str = "friend_request_received",
+    sender_user_id: str | None = "sender-1",
+    sender_name: str | None = "Emad",
+    payload: dict | None = None,
+) -> dict:
+    """Build a Notifications row the way the friends Lambda stores it."""
+    item = _make_notification_item(notification_id=notification_id)
+    item["type"] = {"S": notif_type}
+    item["payload"] = {
+        "S": json.dumps(
+            payload
+            if payload is not None
+            else {"request_id": "r1", "from_user_id": "sender-1", "from_first_name": "Emad"}
+        )
+    }
+    if sender_user_id is not None:
+        item["sender_user_id"] = {"S": sender_user_id}
+    if sender_name is not None:
+        item["sender_name"] = {"S": sender_name}
+    return item
+
+
+def _conn_returning(rows: list[tuple]) -> MagicMock:
+    """psycopg2-style connection mock whose cursor yields `rows` on fetchall."""
+    conn = MagicMock()
+    cur = conn.cursor.return_value.__enter__.return_value
+    cur.fetchall.return_value = rows
+    return conn
+
+
+def _get_with(mod, items: list[dict], conn: MagicMock | Exception, *, sex: str = "Male"):
+    dynamo = MagicMock()
+    dynamo.query.return_value = _dynamo_query_response(items)
+    event = _make_get_event()
+    event["requestContext"]["authorizer"]["jwt"]["claims"]["custom:user_sex"] = sex
+    with (
+        patch.object(mod, "_get_dynamo", return_value=dynamo),
+        patch.object(
+            mod,
+            "_get_conn",
+            **({"side_effect": conn} if isinstance(conn, Exception) else {"return_value": conn}),
+        ),
+        patch.dict(os.environ, _ENV_DEFAULTS),
+    ):
+        return mod.handler(event, None)
+
+
+class TestGetNotificationsActorEnrichment:
+    """GET /v1/notifications adds actor_* and room_id fields per row."""
+
+    def test_given_stored_sender_then_actor_fields_come_from_users_table(self):
+        mod = _import_handler()
+        conn = _conn_returning([("sender-1", "Emad Fresh", "https://cdn/p.jpg")])
+
+        response = _get_with(mod, [_make_stored_item()], conn)
+
+        row = json.loads(response["body"])[0]
+        assert row["actor_user_id"] == "sender-1"
+        assert row["actor_first_name"] == "Emad Fresh"
+        assert row["actor_photo_url"] == "https://cdn/p.jpg"
+        assert row["room_id"] is None
+        for legacy in ("notification_id", "type", "payload", "read_at", "created_at"):
+            assert legacy in row
+
+    def test_given_many_rows_then_actor_lookup_is_one_deduplicated_query(self):
+        mod = _import_handler()
+        conn = _conn_returning([("sender-1", "A", None), ("sender-2", "B", None)])
+        items = [
+            _make_stored_item(notification_id="n1", sender_user_id="sender-1"),
+            _make_stored_item(notification_id="n2", sender_user_id="sender-1"),
+            _make_stored_item(notification_id="n3", sender_user_id="sender-2"),
+        ]
+
+        _get_with(mod, items, conn)
+
+        cur = conn.cursor.return_value.__enter__.return_value
+        selects = [c for c in cur.execute.call_args_list if "FROM users" in str(c.args[0])]
+        assert len(selects) == 1
+        sql, params = selects[0].args
+        assert "deleted_at IS NULL" in sql and "= ANY(%s::uuid[])" in sql
+        assert sorted(params[0]) == ["sender-1", "sender-2"]
+
+    def test_given_lookup_runs_then_rls_context_uses_caller_identity(self):
+        mod = _import_handler()
+        conn = _conn_returning([])
+
+        _get_with(mod, [_make_stored_item()], conn, sex="Female")
+
+        cur = conn.cursor.return_value.__enter__.return_value
+        set_locals = [c.args for c in cur.execute.call_args_list if "SET LOCAL" in str(c.args[0])]
+        assert any(a[1] == (_USER_ID,) for a in set_locals)
+        assert any(a[1] == ("Female",) for a in set_locals)
+
+    def test_given_actor_not_in_users_then_falls_back_to_stored_sender_name(self):
+        mod = _import_handler()
+        conn = _conn_returning([])
+
+        response = _get_with(mod, [_make_stored_item(sender_name="Emad")], conn)
+
+        row = json.loads(response["body"])[0]
+        assert row["actor_first_name"] == "Emad"
+        assert row["actor_photo_url"] is None
+
+    def test_given_no_sender_attrs_then_falls_back_to_payload_fields(self):
+        mod = _import_handler()
+        conn = _conn_returning([])
+        item = _make_stored_item(sender_user_id=None, sender_name=None)
+
+        response = _get_with(mod, [item], conn)
+
+        row = json.loads(response["body"])[0]
+        assert row["actor_user_id"] == "sender-1"
+        assert row["actor_first_name"] == "Emad"
+
+    def test_given_payload_room_id_then_room_id_is_returned(self):
+        mod = _import_handler()
+        conn = _conn_returning([])
+        item = _make_stored_item(payload={"from_user_id": "sender-1", "room_id": "room-9"})
+
+        response = _get_with(mod, [item], conn)
+
+        assert json.loads(response["body"])[0]["room_id"] == "room-9"
+
+    def test_given_database_failure_then_rows_degrade_instead_of_500(self):
+        mod = _import_handler()
+        conn = MagicMock()
+        conn.cursor.side_effect = RuntimeError("db down")
+
+        response = _get_with(mod, [_make_stored_item()], conn)
+
+        assert response["statusCode"] == 200
+        row = json.loads(response["body"])[0]
+        assert row["actor_first_name"] == "Emad"
+        assert row["actor_photo_url"] is None
+
+    def test_given_connection_cannot_be_opened_then_rows_degrade(self):
+        mod = _import_handler()
+
+        response = _get_with(mod, [_make_stored_item()], RuntimeError("cannot connect"))
+
+        assert response["statusCode"] == 200
+
+    def test_given_empty_table_then_database_is_not_touched(self):
+        mod = _import_handler()
+        conn = _conn_returning([])
+
+        _get_with(mod, [], conn)
+
+        conn.cursor.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # Area A: GET /v1/notifications — DynamoDB Query behaviour
 # ---------------------------------------------------------------------------

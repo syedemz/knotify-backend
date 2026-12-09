@@ -259,6 +259,27 @@ _MUTABLE_FIELDS = frozenset({
 # simply never appear in a real PATCH body.
 _ALL_PATCH_FIELDS = _MUTABLE_FIELDS | IMMUTABLE_PROFILE_FIELDS
 
+# Siblings live in their own table (full-replace via PATCH /v1/profile/me).
+# Wire shape per sibling; the order here is the INSERT/SELECT column order.
+_SIBLING_FIELDS = ("name", "sibling_age", "marital_status", "gender", "profession")
+_MAX_SIBLINGS = 20
+
+_SELECT_SIBLINGS_SQL = """
+SELECT name, sibling_age, marital_status, gender, profession
+FROM siblings
+WHERE user_id = %s::uuid
+ORDER BY created_at, sibling_id
+"""
+
+_DELETE_SIBLINGS_SQL = "DELETE FROM siblings WHERE user_id = %s::uuid"
+
+# clock_timestamp() (not the column default NOW()) so rows inserted in one
+# transaction get distinct, increasing created_at values and keep array order.
+_INSERT_SIBLING_SQL = """
+INSERT INTO siblings (user_id, name, gender, sibling_age, marital_status, profession, created_at)
+VALUES (%s::uuid, %s, %s, %s, %s, %s, clock_timestamp())
+"""
+
 # Deck-view field set — returned by GET /v1/profiles/* (not own profile)
 _DECK_VIEW_FIELDS = frozenset({
     "user_id",
@@ -442,6 +463,52 @@ def _validate_filters(body: dict) -> dict | None:
         return {"code": "invalid_filter_value", "field": "min_education_level", "value": edu}
 
     return None
+
+
+def _validate_siblings(value: Any) -> str | None:
+    """
+    Validate the `siblings` PATCH value (request boundary).
+
+    Returns a human-readable error string, or None when valid: a list of at
+    most _MAX_SIBLINGS objects whose keys are a subset of _SIBLING_FIELDS and
+    whose values are strings or null.
+    """
+    if not isinstance(value, list):
+        return "siblings must be a list"
+    if len(value) > _MAX_SIBLINGS:
+        return f"siblings may contain at most {_MAX_SIBLINGS} entries"
+    for entry in value:
+        if not isinstance(entry, dict):
+            return "each sibling must be an object"
+        unknown = set(entry) - set(_SIBLING_FIELDS)
+        if unknown:
+            return f"unknown sibling fields: {sorted(unknown)}"
+        if any(v is not None and not isinstance(v, str) for v in entry.values()):
+            return "sibling field values must be strings or null"
+    return None
+
+
+def _fetch_siblings(cur, user_id: str) -> list[dict]:
+    """Return the user's siblings in wire shape, oldest first."""
+    cur.execute(_SELECT_SIBLINGS_SQL, (user_id,))
+    return [dict(zip(_SIBLING_FIELDS, row)) for row in cur.fetchall()]
+
+
+def _replace_siblings(cur, user_id: str, siblings: list[dict]) -> None:
+    """Replace all of the user's siblings (caller owns the transaction)."""
+    cur.execute(_DELETE_SIBLINGS_SQL, (user_id,))
+    for sibling in siblings:
+        cur.execute(
+            _INSERT_SIBLING_SQL,
+            (
+                user_id,
+                sibling.get("name"),
+                sibling.get("gender"),
+                sibling.get("sibling_age"),
+                sibling.get("marital_status"),
+                sibling.get("profession"),
+            ),
+        )
 
 
 def _get_user_id_and_sex(event: dict) -> tuple[str, str]:
@@ -863,6 +930,7 @@ def _handle_get_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
                 if row is None:
                     return _json_response(404, {"error": "not_found"})
                 profile = _row_to_dict(row, cur.description)
+                profile["siblings"] = _fetch_siblings(cur, user_id)
     except Exception:
         conn.close()
         global _conn
@@ -888,6 +956,10 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
     6. AFTER the with conn: block commits: if the flag flipped false→true,
        call _write_cognito_profile_complete (best-effort; see its docstring).
     7. Return the updated full profile (200).
+
+    `siblings` (optional list) is full-replace: inside the same transaction the
+    caller's siblings rows are deleted and re-inserted. Both this response and
+    GET /v1/profile/me include `siblings`.
     """
     body_raw = event.get("body")
     if not body_raw:
@@ -901,11 +973,22 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
     if not isinstance(patch_data, dict):
         return _json_response(400, {"error": "body_must_be_object"})
 
-    # Filter to only accepted fields
-    patch_data = {k: v for k, v in patch_data.items() if k in _ALL_PATCH_FIELDS}
+    # Filter to only accepted fields. `siblings` is accepted but handled
+    # separately — it is a child table, not a users column.
+    patch_data = {
+        k: v for k, v in patch_data.items() if k in _ALL_PATCH_FIELDS or k == "siblings"
+    }
+    siblings = patch_data.pop("siblings", None)
 
-    if not patch_data:
+    if not patch_data and siblings is None:
         return _json_response(400, {"error": "no_valid_fields"})
+
+    if siblings is not None:
+        siblings_error = _validate_siblings(siblings)
+        if siblings_error is not None:
+            return _json_response(
+                400, {"error": "invalid_siblings", "detail": siblings_error}
+            )
 
     logger.info("patch_before_get_conn", extra={"user_id": user_id})
     conn = _get_conn()
@@ -1002,8 +1085,9 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
                 set_clauses.append("profile_complete_verified = true")
                 flag_flipped = True
 
+            set_clauses.append("updated_at = NOW()")
             update_sql = (
-                f"UPDATE users SET {', '.join(set_clauses)}, updated_at = NOW() "
+                f"UPDATE users SET {', '.join(set_clauses)} "
                 f"WHERE user_id = %s::uuid "
                 f"RETURNING *"
             )
@@ -1015,6 +1099,11 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
                 updated_row = cur.fetchone()
                 logger.info("patch_after_update_fetch", extra={"user_id": user_id})
                 updated = _row_to_dict(updated_row, cur.description) if updated_row else proposed
+
+                # Siblings: full replace in the same transaction as the users UPDATE.
+                if siblings is not None:
+                    _replace_siblings(cur, user_id, siblings)
+                updated["siblings"] = _fetch_siblings(cur, user_id)
 
     except Exception:
         conn.close()

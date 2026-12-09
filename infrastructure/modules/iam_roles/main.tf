@@ -1936,6 +1936,9 @@ resource "aws_iam_role_policy" "uploads_writer_cf_signing_keys" {
 # ===========================================================================
 # Role: notifications_reader (story 15.F2.2)
 #
+# Also reads the app_user Postgres credential (secretsmanager:GetSecretValue)
+# for the actor-profile enrichment on GET /v1/notifications.
+#
 # For the knotify-notifications Lambda that serves:
 #   GET  /v1/notifications?limit=N    — newest rows for the caller
 #   POST /v1/notifications/mark-all-read — bulk set read_at on unread rows
@@ -1991,6 +1994,23 @@ resource "aws_iam_role_policy" "notifications_reader_dynamodb" {
   name   = "notifications-reader-dynamodb"
   role   = aws_iam_role.notifications_reader.name
   policy = data.aws_iam_policy_document.notifications_reader_dynamodb.json
+}
+
+# Allow reading the app_user credential so GET /v1/notifications can look up
+# actor profiles in Postgres. Same pattern as can_request_reader.
+data "aws_iam_policy_document" "notifications_reader_app_user_credential" {
+  statement {
+    sid       = "ReadAppUserCredential"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = ["${local.sm_arn_prefix}:secret:knotify-${var.environment}-app-user-credential-*"]
+  }
+}
+
+resource "aws_iam_role_policy" "notifications_reader_app_user_credential" {
+  name   = "notifications-reader-app-user-credential"
+  role   = aws_iam_role.notifications_reader.name
+  policy = data.aws_iam_policy_document.notifications_reader_app_user_credential.json
 }
 
 # ===========================================================================

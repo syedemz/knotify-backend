@@ -1925,8 +1925,12 @@ module "notifications_reader" {
   filename      = "${path.module}/../../../build/notifications.zip"
   role_arn      = module.iam_roles.role_arns["notifications_reader"]
 
+  db_secret_name = "knotify-${var.environment}-app-user-credential"
+  db_env_vars    = local.db_env_vars
+
   layers = [
     module.observability_layer.layer_arn,
+    module.db_layer.layer_arn,
   ]
 
   # In VPC solely to reach the DynamoDB VPC endpoint (no Aurora access).
