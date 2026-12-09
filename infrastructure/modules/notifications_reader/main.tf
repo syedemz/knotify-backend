@@ -29,8 +29,11 @@ terraform {
 #   the non-key level; UpdateItem can add read_at to existing rows with
 #   no migration required.
 #
+# Postgres access: read-only SELECT on users (actor first_name / photo_url) via
+#   the app_user credential; failures degrade gracefully in the handler.
+#
 # VPC: placed in private subnets with the lambda security group so it can
-#   reach the DynamoDB VPC endpoint (consistent with other REST Lambdas).
+#   reach the DynamoDB VPC endpoint and Postgres (consistent with other REST Lambdas).
 #   Shed VPC cost when use_supabase=true via the optional vpc_config var.
 #
 # Architecture: ARM64 (Graviton2) â€” consistent with all other Lambdas.
@@ -49,9 +52,12 @@ module "lambda" {
 
   vpc_config = var.vpc_config
 
-  environment_variables = {
+  environment_variables = merge(var.db_env_vars, {
     # Notifications DynamoDB table name.
     # Default "Notifications" matches the table name in modules/dynamodb/main.tf.
     TABLE_NOTIFICATIONS = var.table_notifications_name
-  }
+    # Postgres app_user credential — used by GET /v1/notifications to batch-load
+    # actor first_name / photo_url from the users table.
+    DB_SECRET_NAME = var.db_secret_name
+  })
 }

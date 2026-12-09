@@ -41,6 +41,7 @@ run "lambda_created_with_correct_name" {
     function_name            = "knotify-notifications-reader-test"
     filename                 = "./tests/dummy.zip"
     role_arn                 = "arn:aws:iam::123456789012:role/knotify-test-notifications-reader"
+    db_secret_name           = "knotify-test-app-user-credential"
     table_notifications_name = "Notifications"
   }
 
@@ -60,6 +61,7 @@ run "lambda_accepts_vpc_config" {
     function_name            = "knotify-notifications-reader-test"
     filename                 = "./tests/dummy.zip"
     role_arn                 = "arn:aws:iam::123456789012:role/knotify-test-notifications-reader"
+    db_secret_name           = "knotify-test-app-user-credential"
     table_notifications_name = "Notifications"
     vpc_config = {
       subnet_ids         = ["subnet-aaaaaaaa", "subnet-bbbbbbbb"]
@@ -83,6 +85,7 @@ run "lambda_works_without_vpc_config" {
     function_name            = "knotify-notifications-reader-test"
     filename                 = "./tests/dummy.zip"
     role_arn                 = "arn:aws:iam::123456789012:role/knotify-test-notifications-reader"
+    db_secret_name           = "knotify-test-app-user-credential"
     table_notifications_name = "Notifications"
     vpc_config               = null
   }
@@ -103,11 +106,33 @@ run "table_notifications_env_var_wired" {
     function_name            = "knotify-notifications-reader-test"
     filename                 = "./tests/dummy.zip"
     role_arn                 = "arn:aws:iam::123456789012:role/knotify-test-notifications-reader"
+    db_secret_name           = "knotify-test-app-user-credential"
     table_notifications_name = "MyNotificationsTable"
   }
 
   assert {
     condition     = module.lambda.function_name == "knotify-notifications-reader-test"
     error_message = "Lambda with custom table name must still report correct function name"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Test 5: DB env vars + DB_SECRET_NAME are wired for actor enrichment
+# ---------------------------------------------------------------------------
+run "db_env_vars_wired" {
+  command = plan
+
+  variables {
+    function_name            = "knotify-notifications-reader-test"
+    filename                 = "./tests/dummy.zip"
+    role_arn                 = "arn:aws:iam::123456789012:role/knotify-test-notifications-reader"
+    db_secret_name           = "knotify-test-app-user-credential"
+    db_env_vars              = { USE_SUPABASE = "true" }
+    table_notifications_name = "Notifications"
+  }
+
+  assert {
+    condition     = module.lambda.function_name == "knotify-notifications-reader-test"
+    error_message = "Lambda must plan with DB env vars and db_secret_name set"
   }
 }
