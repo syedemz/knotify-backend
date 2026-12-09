@@ -12,15 +12,20 @@ and the x-knotify-edge-secret header (enforced by the @with_edge_secret decorato
 Design notes:
   - User identity comes from the JWT sub claim — never from URL path or request body.
   - POST /v1/blocks:
-      1. Check friendship exists (friendship guard). Reject with 409 not_friends if absent.
-      2. In a SINGLE Aurora transaction:
-           INSERT INTO blocks (blocker_id, blocked_id, created_at)
-           DELETE FROM friendships for the canonical pair
+      Blocking is available from any context (friend, pending incoming request,
+      or any other viewed profile), so there is NO friendship guard. The single
+      Aurora transaction cleans up whichever social-graph artifacts happen to
+      exist.
+      1. In a SINGLE Aurora transaction:
+           INSERT INTO blocks (ON CONFLICT DO NOTHING — idempotent re-block)
+           DELETE FROM friendships for the canonical pair (no-op if not friends)
            DELETE FROM friend_requests between the pair in either direction
-      3. AFTER the Aurora transaction COMMITS, call DynamoDB UpdateItem to deactivate
-         the chat room. ConditionalCheckFailedException is a no-op (INFO). Any other
-         DynamoDB error → HTTP 200 with chat_deactivation_pending: true. The Aurora
-         block is never rolled back when DynamoDB fails.
+           (no-op if none pending)
+      2. AFTER the Aurora transaction COMMITS, call DynamoDB UpdateItem to deactivate
+         the chat room. ConditionalCheckFailedException is a no-op (INFO; the common
+         non-friend case where no room exists). Any other DynamoDB error → HTTP 200
+         with chat_deactivation_pending: true. The Aurora block is never rolled back
+         when DynamoDB fails.
   - DELETE /v1/blocks/{userId}:
       1. DELETE FROM blocks for the (blocker, blocked) pair in Aurora.
       2. AFTER commit, call DynamoDB UpdateItem to reactivate the chat room.
@@ -92,18 +97,13 @@ def _get_dynamo():
 # SQL statements
 # ---------------------------------------------------------------------------
 
-# Check if a friendship exists between two users (canonical pair ordering)
-_SELECT_FRIENDSHIP_SQL = """
-SELECT 1 FROM friendships
-WHERE (user_a = %s::uuid AND user_b = %s::uuid)
-   OR (user_a = %s::uuid AND user_b = %s::uuid)
-LIMIT 1
-"""
-
-# Insert a block row
+# Insert a block row. ON CONFLICT DO NOTHING makes re-block idempotent — the
+# (blocker_id, blocked_id) PK already enforces uniqueness, we just don't want
+# the second block attempt to raise.
 _INSERT_BLOCK_SQL = """
 INSERT INTO blocks (blocker_id, blocked_id, created_at)
 VALUES (%s::uuid, %s::uuid, NOW())
+ON CONFLICT (blocker_id, blocked_id) DO NOTHING
 """
 
 # Delete the friendship for the canonical pair (both orderings covered)
@@ -325,18 +325,24 @@ def _handle_get_blocks(event: dict, user_id: str, user_sex: str) -> dict:
 
 def _handle_post_blocks(event: dict, user_id: str, user_sex: str) -> dict:
     """
-    POST /v1/blocks — block a current friend.
+    POST /v1/blocks — block any other user.
 
     Body: {"userId": "<uuid of user to block>"}
 
+    Blocking is available from any context — current friend, pending incoming
+    request, or any other viewed profile. The single Aurora transaction below
+    cleans up whichever social-graph artifacts happen to exist, so the end
+    state is always: the pair is blocked, not friends, and has no pending
+    friend_request rows between them.
+
     1. Validate body — return 400 if missing or malformed.
-    2. Check friendship exists — return 409 not_friends if absent.
-    3. In a SINGLE Aurora transaction:
-         INSERT INTO blocks
-         DELETE FROM friendships
-         DELETE FROM friend_requests (both directions)
-    4. AFTER commit, call DynamoDB to deactivate the chat room.
-       ConditionalCheckFailed → no-op (INFO). Other error → HTTP 200 + pending flag.
+    2. In a SINGLE Aurora transaction:
+         INSERT INTO blocks (ON CONFLICT DO NOTHING — idempotent re-block)
+         DELETE FROM friendships (no-op if they were never friends)
+         DELETE FROM friend_requests both directions (no-op if none pending)
+    3. AFTER commit, call DynamoDB to deactivate the chat room.
+       ConditionalCheckFailed → no-op (INFO; covers the common non-friend case
+       where no room exists to deactivate). Other error → HTTP 200 + pending flag.
     """
     body_raw = event.get("body")
     if not body_raw:
@@ -354,24 +360,16 @@ def _handle_post_blocks(event: dict, user_id: str, user_sex: str) -> dict:
     if not target_user_id:
         return _json_response(400, {"error": "userId_required"})
 
+    if target_user_id == user_id:
+        return _json_response(400, {"error": "cannot_block_self"})
+
     blocker_id = user_id
     blocked_id = target_user_id
 
     conn = _get_conn()
     try:
         with knotify_db.rls_context(conn, blocker_id, user_sex):
-            with conn.cursor() as cur:
-                # Friendship guard — must be friends to block
-                cur.execute(
-                    _SELECT_FRIENDSHIP_SQL,
-                    (blocker_id, blocked_id, blocked_id, blocker_id),
-                )
-                friendship_row = cur.fetchone()
-
-            if friendship_row is None:
-                return _json_response(409, {"error": "not_friends"})
-
-            # Single Aurora transaction: block + unfriend + delete requests
+            # Single Aurora transaction: block + (maybe) unfriend + (maybe) delete requests
             with conn.cursor() as cur:
                 cur.execute(_INSERT_BLOCK_SQL, (blocker_id, blocked_id))
                 cur.execute(

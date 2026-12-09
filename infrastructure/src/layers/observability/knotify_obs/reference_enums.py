@@ -99,6 +99,8 @@ ALLOWED_MARITAL_STATUSES: frozenset = frozenset({
 ALLOWED_PROFESSIONAL_CATEGORIES: frozenset = frozenset({
     "Healthcare",
     "Medicine",
+    "Medicine — Doctor (MBBS / MD / MS / DM)",
+    "Medicine — PhD / Research",
     "Engineering",
     "Information Technology",
     "Finance",
