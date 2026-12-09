@@ -352,6 +352,64 @@ WHERE user_id = %s::uuid
   AND profile_complete_verified = true
 """
 
+# Relationship-gated view for GET /v1/profiles/{userId}.
+# Columns of the full (friend / pending-request) view: the own-profile columns
+# minus every internal or sensitive one (email, selfie_key, profile_image_keys,
+# deleted_at, preference_vector and the deck-filter columns are never selected).
+_FULL_VIEW_COLUMNS = (
+    "user_id, first_name, last_name, sex, birthday, religion, subsect, "
+    "username, profile_complete_verified, job_title, photo_url, "
+    "chosen_profile_avatar, current_residence_city, current_residence_country, "
+    "resident_country_code, district, education_level, employer_name, "
+    "employment_type, family_residence_address, father_retired, fathers_job, "
+    "fathers_name, graduation_year, has_children, higher_secondary, "
+    "higher_secondary_passing_year, highest_degree, high_school, "
+    "high_school_passing_year, marital_status, marriage_time, mother_retired, "
+    "mothers_job, mothers_name, move_abroad, office_address, "
+    "partners_religious_level, college_name, professional_category, relation, "
+    "religious_level, salary_range, preferences, age"
+)
+
+_SELECT_FULL_VIEW_BY_ID_SQL = f"""
+SELECT {_FULL_VIEW_COLUMNS}
+FROM users
+WHERE user_id = %s::uuid
+  AND deleted_at IS NULL
+"""
+
+# Friends additionally see the phone number (call / WhatsApp action in the app).
+_SELECT_FRIEND_VIEW_BY_ID_SQL = f"""
+SELECT {_FULL_VIEW_COLUMNS}, phone_number
+FROM users
+WHERE user_id = %s::uuid
+  AND deleted_at IS NULL
+"""
+
+# Relationship between caller (%s = caller, target) in one round trip.
+# blocks: blocker_id/blocked_id, either direction.
+# friendships: canonical pair (user_a < user_b), matched in either order.
+# friend_requests: status = 'pending', either direction (same definition as
+# the can_request Lambda).
+_SELECT_RELATIONSHIP_SQL = """
+SELECT
+    EXISTS (
+        SELECT 1 FROM blocks
+        WHERE (blocker_id = %(caller)s::uuid AND blocked_id = %(target)s::uuid)
+           OR (blocker_id = %(target)s::uuid AND blocked_id = %(caller)s::uuid)
+    ) AS blocked,
+    EXISTS (
+        SELECT 1 FROM friendships
+        WHERE (user_a = %(caller)s::uuid AND user_b = %(target)s::uuid)
+           OR (user_a = %(target)s::uuid AND user_b = %(caller)s::uuid)
+    ) AS friends,
+    EXISTS (
+        SELECT 1 FROM friend_requests
+        WHERE status = 'pending'
+          AND ((from_user_id = %(caller)s::uuid AND to_user_id = %(target)s::uuid)
+            OR (from_user_id = %(target)s::uuid AND to_user_id = %(caller)s::uuid))
+    ) AS request_pending
+"""
+
 # SQL for deck-view lookup by username (case-insensitive exact match)
 # Uses the partial unique index from migration 0010 for performance.
 _SELECT_DECK_BY_USERNAME_SQL = """
@@ -1158,9 +1216,16 @@ def _handle_get_profiles_by_username(event: dict, user_id: str, user_sex: str) -
 
 def _handle_get_profiles_by_id(event: dict, user_id: str, user_sex: str) -> dict:
     """
-    GET /v1/profiles/{userId} — look up a profile by user ID.
+    GET /v1/profiles/{userId} — relationship-gated profile view.
 
-    Returns deck-view fields only. Returns 404 if not found or RLS hides it.
+    The relationship between caller and target is resolved in the same RLS
+    context as the profile read:
+      - blocked (either direction)         -> 404 not_found
+      - friends                            -> view "full" (+ phone_number)
+      - pending friend request (either way) -> view "request" (no phone_number)
+      - anyone else                        -> view "deck" (13 deck fields)
+    "full" and "request" also carry `preferences` and `siblings`.
+    Returns 404 if the target does not exist or RLS hides it.
     """
     path_params = event.get("pathParameters") or {}
     target_user_id = path_params.get("userId", "").strip()
@@ -1171,11 +1236,31 @@ def _handle_get_profiles_by_id(event: dict, user_id: str, user_sex: str) -> dict
     try:
         with knotify_db.rls_context(conn, user_id, user_sex):
             with conn.cursor() as cur:
-                cur.execute(_SELECT_DECK_BY_ID_SQL, (target_user_id,))
+                cur.execute(
+                    _SELECT_RELATIONSHIP_SQL,
+                    {"caller": user_id, "target": target_user_id},
+                )
+                blocked, friends, request_pending = cur.fetchone()
+                if blocked:
+                    return _json_response(404, {"error": "not_found"})
+
+                if friends:
+                    view, sql = "full", _SELECT_FRIEND_VIEW_BY_ID_SQL
+                elif request_pending:
+                    view, sql = "request", _SELECT_FULL_VIEW_BY_ID_SQL
+                else:
+                    view, sql = "deck", _SELECT_DECK_BY_ID_SQL
+
+                cur.execute(sql, (target_user_id,))
                 row = cur.fetchone()
                 if row is None:
                     return _json_response(404, {"error": "not_found"})
-                profile = _filter_to_deck_view(_row_to_dict(row, cur.description))
+                profile = _row_to_dict(row, cur.description)
+                if view == "deck":
+                    profile = _filter_to_deck_view(profile)
+                else:
+                    profile["siblings"] = _fetch_siblings(cur, target_user_id)
+                profile["view"] = view
     except Exception:
         conn.close()
         global _conn

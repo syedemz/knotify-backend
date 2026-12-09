@@ -528,7 +528,8 @@ class TestRouteDispatch:
             other_user_id, "Other", "Person", "Female", "1998-03-20", "Other", None,
             "otherperson", True, "Engineer", None, None, "Berlin", "Germany", "DE",
         )
-        fake_cur.fetchone.return_value = other_row
+        # relationship flags (blocked, friends, request_pending), then the row
+        fake_cur.fetchone.side_effect = [(False, False, False), other_row]
         fake_cur.description = [
             ("user_id",), ("first_name",), ("last_name",), ("sex",), ("birthday",),
             ("religion",), ("subsect",), ("username",), ("profile_complete_verified",),
@@ -564,7 +565,7 @@ class TestRouteDispatch:
         fake_cur = MagicMock()
         fake_cur.__enter__ = MagicMock(return_value=fake_cur)
         fake_cur.__exit__ = MagicMock(return_value=False)
-        fake_cur.fetchone.return_value = None
+        fake_cur.fetchone.side_effect = [(False, False, False), None]
         fake_conn.cursor.return_value = fake_cur
 
         other_user_id = str(uuid.uuid4())
