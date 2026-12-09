@@ -1098,6 +1098,23 @@ resource "aws_iam_role_policy" "push_fanout_secrets" {
   policy = data.aws_iam_policy_document.push_fanout_secrets.json
 }
 
+# Allow reading the app_user credential so push_fanout can look up the actor's
+# users.first_name for the push title. Same pattern as notifications_reader.
+data "aws_iam_policy_document" "push_fanout_app_user_credential" {
+  statement {
+    sid       = "ReadAppUserCredential"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = ["${local.sm_arn_prefix}:secret:knotify-${var.environment}-app-user-credential-*"]
+  }
+}
+
+resource "aws_iam_role_policy" "push_fanout_app_user_credential" {
+  name   = "push-fanout-app-user-credential"
+  role   = aws_iam_role.push_fanout.name
+  policy = data.aws_iam_policy_document.push_fanout_app_user_credential.json
+}
+
 # ===========================================================================
 # Role: push_tokens
 #

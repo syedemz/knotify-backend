@@ -6,9 +6,15 @@ Consumes DynamoDB Stream events from TWO sources:
   - Notifications table (NEW_IMAGE): fan-out push notifications to the user_id
 
 VPC placement: OUTSIDE the VPC.
-WHY: only touches DynamoDB (no VPC required) and Expo (open internet); inside-VPC
-placement would repeat the blackhole failure documented in hotfix #106 (private
-subnets without NAT cannot reach public service endpoints).
+WHY: touches DynamoDB, Expo (open internet) and, when USE_SUPABASE=true, the
+public Supabase pooler; inside-VPC placement would repeat the blackhole failure
+documented in hotfix #106 (private subnets without NAT cannot reach public
+service endpoints). With Aurora (prod) the actor first-name lookup cannot reach
+the private cluster from outside the VPC; it fails fast (PGCONNECT_TIMEOUT) and
+the push falls back to the stored sender name / "Someone".
+
+Push text (system notification): title = actor's first name from Postgres
+`users.first_name`; fallback order stored name -> "Someone".
 
 Expo authentication (controlled via EXPO_AUTH_MODE env var):
   EXPO_AUTH_MODE=none   — unauthenticated mode (dev); no Authorization header.
@@ -28,6 +34,7 @@ import os
 from typing import Any
 
 import boto3
+import knotify_db
 import requests
 
 logger = logging.getLogger(__name__)
@@ -44,6 +51,19 @@ EXPO_PUSH_URL: str = os.environ.get("EXPO_PUSH_URL", "https://exp.host/--/api/v2
 def _get_expo_auth_mode() -> str:
     return os.environ.get("EXPO_AUTH_MODE", "none")
 
+
+_DB_SECRET_NAME: str = os.environ.get("DB_SECRET_NAME", "")
+
+_FALLBACK_FIRST_NAME = "Someone"
+_BODY_MAX_CHARS = 100
+_CHANNEL_MESSAGES = "messages"
+_CHANNEL_CONNECTIONS = "connections"
+
+# Connection-request pushes: type -> body template.
+_CONNECTION_BODIES = {
+    "friend_request_received": "{name} has sent you a connection request",
+    "friend_request_accepted": "{name} has accepted your connection request",
+}
 
 CHAT_MESSAGES_STREAM_ARN: str = os.environ.get("CHAT_MESSAGES_STREAM_ARN", "")
 NOTIFICATIONS_STREAM_ARN: str = os.environ.get("NOTIFICATIONS_STREAM_ARN", "")
@@ -107,17 +127,96 @@ def _get_ddb_client():
 
 
 # ---------------------------------------------------------------------------
+# Actor first-name lookup (Postgres users.first_name)
+#
+# Per-invocation state: `_first_names` memoises lookups; `_db_failed` makes a
+# connection/query failure sticky for the rest of the batch so an unreachable
+# database costs one timeout, not one per record.
+# ---------------------------------------------------------------------------
+
+_SELECT_FIRST_NAME_SQL = """
+SELECT first_name FROM users WHERE user_id = %s::uuid AND deleted_at IS NULL
+"""
+
+_conn = None
+_first_names: dict[str, str | None] = {}
+_db_failed = False
+
+
+def _get_conn():
+    """Return a (possibly cached) psycopg2 connection."""
+    global _conn
+    if _conn is None or _conn.closed:
+        _conn = knotify_db.get_connection(_DB_SECRET_NAME)
+    return _conn
+
+
+def _lookup_first_name(user_id: str | None) -> str | None:
+    """Return users.first_name for `user_id`, or None when unavailable.
+
+    The row is read under the actor's own RLS context (policy: own row is
+    always visible), so no recipient sex is needed. Failures are logged and
+    degrade to None; the caller applies the fallback chain.
+    """
+    global _conn, _db_failed
+    if not user_id or not _DB_SECRET_NAME or _db_failed:
+        return None
+    if user_id in _first_names:
+        return _first_names[user_id]
+    try:
+        conn = _get_conn()
+        with knotify_db.rls_context(conn, user_id, ""):
+            with conn.cursor() as cur:
+                cur.execute(_SELECT_FIRST_NAME_SQL, (user_id,))
+                row = cur.fetchone()
+    except Exception as exc:
+        logger.error(
+            "first_name_lookup_failed",
+            extra={"user_id": user_id, "error": str(exc)},
+        )
+        _db_failed = True
+        if _conn is not None:
+            try:
+                _conn.close()
+            except Exception:
+                pass
+        _conn = None
+        return None
+    name = (row[0] or "").strip() if row else ""
+    _first_names[user_id] = name or None
+    return name or None
+
+
+def _resolve_first_name(user_id: str | None, *stored_names: str | None) -> str:
+    """Current Postgres first_name, else the first non-empty stored name, else "Someone"."""
+    for candidate in (_lookup_first_name(user_id), *stored_names):
+        if candidate and candidate.strip():
+            return candidate.strip()
+    return _FALLBACK_FIRST_NAME
+
+
+def _truncate_body(text: str) -> str:
+    """Cap at _BODY_MAX_CHARS code points, ending with an ellipsis when cut."""
+    if len(text) <= _BODY_MAX_CHARS:
+        return text
+    return text[: _BODY_MAX_CHARS - 1] + "\u2026"
+
+
+# ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
 
 
 def handler(event: dict, context: Any) -> None:
     """Lambda handler: iterate stream records and fan-out push notifications."""
+    global _db_failed
     records = event.get("Records", [])
     logger.info(
         "push_fanout invoked",
         extra={"record_count": len(records)},
     )
+    _first_names.clear()
+    _db_failed = False
     ddb = _get_ddb_client()
     for record in records:
         _process_record(record, ddb)
@@ -185,8 +284,10 @@ def _handle_chat_message(new_image: dict, ddb: Any) -> None:
       4. If notifications_muted is True → skip (no push call).
       5. Query PushNotificationTokens(PK=recipient) → get all device tokens.
       6. For each token: POST to Expo.
-         - title = cached_other_name
-         - body  = first 80 chars of message content
+         - title = sender's current users.first_name (Postgres); falls back to
+           cached_other_name (never populated today) then "Someone"
+         - body  = message text, <=100 chars, ellipsis when cut
+         - channelId = "messages" (Android channel with PRIVATE lock-screen)
          - data.deepLink = knotify://chat/<room_id>
 
     NOTE: chat messages do NOT write to the Notifications table (§5.4.2).
@@ -249,8 +350,10 @@ def _handle_chat_message(new_image: dict, ddb: Any) -> None:
         )
         return
 
-    # cached_other_name on the recipient's row holds the sender's display name
-    sender_display_name = _extract_str(membership_item, "cached_other_name") or ""
+    # cached_other_name is legacy: no code path ever writes it (chat_resolver
+    # creates membership rows with only user_id + room_id), so it is only a
+    # last-resort fallback behind the Postgres lookup.
+    cached_name = _extract_str(membership_item, "cached_other_name")
 
     # Step 5: query push tokens
     tokens = _query_push_tokens(recipient_id, ddb)
@@ -263,28 +366,22 @@ def _handle_chat_message(new_image: dict, ddb: Any) -> None:
 
     # Step 6: push to each token.
     #
-    # - title: falls back to a readable string if the recipient's
-    #   `cached_other_name` on ChatRoomMembership is empty (unpopulated rows
-    #   would otherwise send empty-string titles, which Expo renders as the
-    #   app name = user-visible "knotify-frontend").
-    # - body: the first 80 chars of the message content.
+    # - title: sender's first name (Postgres), never empty.
+    # - body: the message text, truncated; empty content gets a generic line.
     # - data.type + data.room_id + data.sender_id: required by the frontend
-    #   notificationHandlers.ts dispatcher. Previously only `deepLink` was
-    #   sent, so the dispatcher's type-switch hit the unknown branch and
-    #   returned without invalidating the rooms cache — which is why the
-    #   chat-tab badge did not update on push arrival. Keep `deepLink` for
-    #   anything that still consumes the URL form.
-    title = sender_display_name if sender_display_name else "New message"
-    notification_payload = {
-        "title": title,
-        "body": content[:80] if content else "You have a new message",
-        "data": {
+    #   notificationHandlers.ts dispatcher; keep `deepLink` for URL consumers.
+    sender_first_name = _resolve_first_name(sender_id, cached_name)
+    notification_payload = _notification_payload(
+        title=sender_first_name,
+        body=_truncate_body(content) if content else "You have a new message",
+        channel_id=_CHANNEL_MESSAGES,
+        data={
             "type": "chat_message",
             "room_id": room_id,
             "sender_id": sender_id,
             "deepLink": f"knotify://chat/{room_id}",
         },
-    }
+    )
     for device_id, push_token in tokens:
         _send_expo_push(
             user_id=recipient_id,
@@ -322,7 +419,9 @@ def _handle_notification(new_image: dict, ddb: Any) -> None:
     # duplicate push notifications on the recipient's device.
     created_at_notification_id = _extract_str(new_image, "created_at_notification_id")
     notif_type = _extract_str(new_image, "type") or ""
-    sender_name = _extract_str(new_image, "sender_name") or ""
+    stored_sender_name = _extract_str(new_image, "sender_name")
+    payload = _parse_payload(_extract_str(new_image, "payload"))
+    actor_id = _extract_str(new_image, "sender_user_id") or payload.get("from_user_id")
 
     if not recipient_id:
         logger.warning(
@@ -347,11 +446,21 @@ def _handle_notification(new_image: dict, ddb: Any) -> None:
         )
         return
 
-    notification_payload = {
-        "title": sender_name or "Knotify",
-        "body": notif_type,
-        "data": {"notificationId": notification_id, "type": notif_type},
-    }
+    first_name = _resolve_first_name(
+        actor_id, stored_sender_name, payload.get("from_first_name")
+    )
+    body_template = _CONNECTION_BODIES.get(notif_type)
+    data: dict[str, Any] = {"notificationId": notification_id, "type": notif_type}
+    if actor_id:
+        data["user_id"] = actor_id
+    if payload.get("room_id"):
+        data["room_id"] = payload["room_id"]
+    notification_payload = _notification_payload(
+        title=first_name,
+        body=body_template.format(name=first_name) if body_template else notif_type,
+        channel_id=_CHANNEL_CONNECTIONS,
+        data=data,
+    )
     for device_id, push_token in tokens:
         _send_expo_push(
             user_id=recipient_id,
@@ -362,6 +471,35 @@ def _handle_notification(new_image: dict, ddb: Any) -> None:
             mark_delivered=True,
             created_at_notification_id=created_at_notification_id,
         )
+
+
+# ---------------------------------------------------------------------------
+# Expo payload builder
+# ---------------------------------------------------------------------------
+
+
+def _notification_payload(*, title: str, body: str, channel_id: str, data: dict) -> dict:
+    """Expo message fields shared by every push (everything except `to`)."""
+    return {
+        "title": title,
+        "body": body,
+        "sound": "default",
+        "priority": "high",
+        "channelId": channel_id,
+        "data": data,
+    }
+
+
+def _parse_payload(raw: str | None) -> dict:
+    """Parse the Notifications `payload` JSON string; {} when absent/malformed."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        logger.warning("Notification payload is not valid JSON — ignoring")
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 # ---------------------------------------------------------------------------

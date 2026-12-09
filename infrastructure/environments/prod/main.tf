@@ -1258,6 +1258,9 @@ module "push_fanout" {
   expo_push_url            = "https://exp.host/--/api/v2/push/send"
   expo_auth_mode           = "bearer"
   observability_layer_arn  = module.observability_layer.layer_arn
+  db_layer_arn             = module.db_layer.layer_arn
+  db_secret_name           = "knotify-${var.environment}-app-user-credential"
+  db_env_vars              = local.db_env_vars
 }
 
 # ---------------------------------------------------------------------------

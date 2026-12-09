@@ -39,6 +39,9 @@ mock_provider "aws" {
 # while the always-required `observability_layer_arn` is set once here.
 variables {
   observability_layer_arn = "arn:aws:lambda:eu-central-1:123456789012:layer:knotify-observability-test:1"
+  db_layer_arn            = "arn:aws:lambda:eu-central-1:123456789012:layer:knotify-db-test:1"
+  db_secret_name          = "knotify-test-app-user-credential"
+  db_env_vars             = { USE_SUPABASE = "true" }
 }
 
 # ---------------------------------------------------------------------------
