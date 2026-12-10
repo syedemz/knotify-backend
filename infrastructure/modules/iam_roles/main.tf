@@ -532,6 +532,48 @@ resource "aws_iam_role_policy" "aurora_writer_invoke_refresh" {
   policy = data.aws_iam_policy_document.aurora_writer_invoke_refresh.json
 }
 
+# ---------------------------------------------------------------------------
+# Role: aurora_writer — S3 HeadObject on the photo buckets
+#
+# PATCH /v1/profile/me validates profile_image_keys / selfie_key with
+# s3:HeadObject, which IAM authorises via s3:GetObject. s3:ListBucket on the
+# bucket ARNs makes S3 answer 404 (not 403) for a missing key, so the handler
+# can tell "not uploaded" from "no permission". Scoped to the two photo
+# buckets only; no write or delete.
+# ---------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "aurora_writer_photo_buckets_head" {
+  statement {
+    sid    = "HeadObjectPhotoBuckets"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+    ]
+    resources = [
+      var.male_photo_bucket_arn != "" ? "${var.male_photo_bucket_arn}/*" : "arn:aws:s3:::knotify-photos-male-*/*",
+      var.female_photo_bucket_arn != "" ? "${var.female_photo_bucket_arn}/*" : "arn:aws:s3:::knotify-photos-female-*/*",
+    ]
+  }
+
+  statement {
+    sid    = "ListPhotoBucketsFor404Semantics"
+    effect = "Allow"
+    actions = [
+      "s3:ListBucket",
+    ]
+    resources = [
+      var.male_photo_bucket_arn != "" ? var.male_photo_bucket_arn : "arn:aws:s3:::knotify-photos-male-*",
+      var.female_photo_bucket_arn != "" ? var.female_photo_bucket_arn : "arn:aws:s3:::knotify-photos-female-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "aurora_writer_photo_buckets_head" {
+  name   = "aurora-writer-photo-buckets-head"
+  role   = aws_iam_role.aurora_writer.name
+  policy = data.aws_iam_policy_document.aurora_writer_photo_buckets_head.json
+}
+
 # ===========================================================================
 # Role: aurora_refresh_lambda
 #

@@ -59,6 +59,8 @@ _FEMALE_BUCKET_NAME: str = os.environ.get("FEMALE_BUCKET_NAME", "")
 # 300-second presigned URL lifetime (5 minutes).
 _PRESIGN_EXPIRES_IN: int = 300
 
+_ALLOWED_CONTENT_TYPE: str = "image/jpeg"
+
 # 10 MB max upload size, enforced by S3 Content-Length-Range condition.
 _MAX_CONTENT_LENGTH: int = 10 * 1024 * 1024  # 10 MiB
 
@@ -116,14 +118,16 @@ def _pick_bucket(sex: str) -> str | None:
     """
     Map a user's sex to the correct S3 bucket name.
 
-    Returns the bucket name string for 'male' or 'female'.
+    users.sex stores 'Male' / 'Female' (capitalised, per the DB CHECK
+    constraint); matching is case-insensitive so either casing resolves.
     Returns None for any other value (including empty string or unknown).
     This None return causes the caller to return a 400 error — the user's
     sex must be recorded before they can upload photos.
     """
-    if sex == "male":
+    normalised = sex.strip().lower()
+    if normalised == "male":
         return _MALE_BUCKET_NAME
-    if sex == "female":
+    if normalised == "female":
         return _FEMALE_BUCKET_NAME
     return None
 
@@ -193,6 +197,7 @@ def _presign_upload(user_id: str, upload_type: str) -> dict:
     """
     # Step 1: look up sex from DB
     conn = _get_conn()
+    user_found = False
     sex: str | None = None
     try:
         with knotify_db.rls_context(conn, user_id, ""):
@@ -203,6 +208,7 @@ def _presign_upload(user_id: str, upload_type: str) -> dict:
                 )
                 row = cur.fetchone()
                 if row is not None:
+                    user_found = True
                     sex = row[0]
     except Exception:
         conn.close()
@@ -210,13 +216,13 @@ def _presign_upload(user_id: str, upload_type: str) -> dict:
         _conn = None
         raise
 
-    if sex is None:
+    if not user_found:
         return _json_response(400, {"error": "user_not_found"})
 
     # Step 2: pick bucket from sex
-    bucket = _pick_bucket(sex)
+    bucket = _pick_bucket(sex) if sex else None
     if bucket is None:
-        return _json_response(400, {"error": "sex_not_configured", "detail": "user sex must be male or female"})
+        return _json_response(400, {"error": "sex_not_configured", "detail": "user sex must be Male or Female"})
 
     # Step 3: build object key
     object_key = _build_object_key(user_id, upload_type)
@@ -266,20 +272,17 @@ def _presign_upload(user_id: str, upload_type: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _handle_post_profile_photos(event: dict, user_id: str) -> dict:
+def _validate_presign_body(event: dict) -> dict | None:
     """
-    POST /v1/profile/photos — presigned URL for a profile-image upload.
+    Validate the presign request body (HTTP boundary).
 
-    Request body (JSON):
-        { "contentType": "image/jpeg", "fileName": "photo.jpg" }
+    The presigned URL always signs ContentType=image/jpeg, so a body that
+    declares any other contentType is rejected up front (a PUT with a
+    different Content-Type would fail S3's signature check with a 403).
+    contentType and fileName are optional; when contentType is absent the
+    client is assumed to send image/jpeg.
 
-    Both fields are accepted but not validated beyond JSON parsing — the
-    actual content type is irrelevant to the presigned URL; the client
-    declares it. The object key always ends in .jpg per spec §4.1 F1.5.
-
-    Returns:
-        200 { uploadUrl, objectKey, expiresAt }
-        400 on missing/invalid body or unresolvable sex.
+    Returns an error response dict, or None when the body is acceptable.
     """
     body_raw = event.get("body")
     if not body_raw:
@@ -293,7 +296,27 @@ def _handle_post_profile_photos(event: dict, user_id: str) -> dict:
     if not isinstance(body, dict):
         return _json_response(400, {"error": "body_must_be_object"})
 
-    return _presign_upload(user_id, "photos")
+    content_type = body.get("contentType")
+    if content_type is not None and content_type != _ALLOWED_CONTENT_TYPE:
+        return _json_response(400, {
+            "error": "unsupported_content_type",
+            "detail": f"contentType must be {_ALLOWED_CONTENT_TYPE}",
+        })
+    return None
+
+
+def _handle_post_profile_photos(event: dict, user_id: str) -> dict:
+    """
+    POST /v1/profile/photos — presigned URL for a profile-image upload.
+
+    Request body (JSON):
+        { "contentType": "image/jpeg", "fileName": "photo.jpg" }
+
+    Returns:
+        200 { uploadUrl, objectKey, expiresAt }
+        400 on invalid body, non-JPEG contentType, or unresolvable sex.
+    """
+    return _validate_presign_body(event) or _presign_upload(user_id, "photos")
 
 
 def _handle_post_profile_selfie(event: dict, user_id: str) -> dict:
@@ -305,21 +328,9 @@ def _handle_post_profile_selfie(event: dict, user_id: str) -> dict:
 
     Returns:
         200 { uploadUrl, objectKey, expiresAt }
-        400 on missing/invalid body or unresolvable sex.
+        400 on invalid body, non-JPEG contentType, or unresolvable sex.
     """
-    body_raw = event.get("body")
-    if not body_raw:
-        return _json_response(400, {"error": "missing_body"})
-
-    try:
-        body = json.loads(body_raw)
-    except (json.JSONDecodeError, TypeError):
-        return _json_response(400, {"error": "invalid_json"})
-
-    if not isinstance(body, dict):
-        return _json_response(400, {"error": "body_must_be_object"})
-
-    return _presign_upload(user_id, "selfie")
+    return _validate_presign_body(event) or _presign_upload(user_id, "selfie")
 
 
 # ---------------------------------------------------------------------------

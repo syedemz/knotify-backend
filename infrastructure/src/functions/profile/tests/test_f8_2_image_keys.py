@@ -8,7 +8,7 @@ Coverage map:
   U3  _validate_image_keys — selfie_key with correct prefix → passes prefix validation
   U4  _validate_image_keys — profile_image_keys entry with wrong hash prefix → 403
   U5  _validate_image_keys — profile_image_keys entry with correct prefix → passes prefix
-  U6  _pick_bucket_for_sex (or equivalent) — 'male' → MALE_BUCKET_NAME, 'female' → FEMALE_BUCKET_NAME
+  U6  _pick_bucket_for_sex (or equivalent) — 'Male' → MALE_BUCKET_NAME, 'Female' → FEMALE_BUCKET_NAME
   U7  handler PATCH /v1/profile/me with valid selfie_key — headObject called on correct bucket → 200
   U8  handler PATCH /v1/profile/me with invalid prefix selfie_key → 403 invalid_key_ownership
        (no DB needed — prefix check is pure)
@@ -89,7 +89,7 @@ def _make_event(
     *,
     body: dict | None = None,
     user_sub: str = _USER_ID,
-    user_sex: str = "male",
+    user_sex: str = "Male",
     edge_secret: str = _EDGE_SECRET,
 ) -> dict:
     event: dict = {
@@ -134,7 +134,7 @@ _CURRENT_ROW_VALUES = {
     "user_id": _USER_ID,
     "first_name": "Alice",
     "last_name": "Smith",
-    "sex": "male",
+    "sex": "Male",
     "birthday": "1998-05-10",
     "religion": "Islam",
     "subsect": "Sunni",
@@ -432,7 +432,7 @@ class TestPatchProfileMeValidSelfieKey:
             "/v1/profile/me",
             body={"selfie_key": good_key},
             user_sub=_USER_ID,
-            user_sex="male",
+            user_sex="Male",
         )
 
         with (
@@ -481,7 +481,7 @@ class TestPatchProfileMeInvalidPrefix:
             "/v1/profile/me",
             body={"selfie_key": bad_key},
             user_sub=_USER_ID,
-            user_sex="male",
+            user_sex="Male",
         )
 
         with (
@@ -531,7 +531,7 @@ class TestPatchProfileMeKeyNotUploaded:
             "/v1/profile/me",
             body={"selfie_key": good_key},
             user_sub=_USER_ID,
-            user_sex="male",
+            user_sex="Male",
         )
 
         with (
@@ -578,7 +578,7 @@ class TestPatchProfileMeThreeValidPhotoKeys:
             "/v1/profile/me",
             body={"profile_image_keys": keys},
             user_sub=_USER_ID,
-            user_sex="male",
+            user_sex="Male",
         )
 
         with (
@@ -630,7 +630,7 @@ class TestPatchProfileMeOneMissingPhotoKey:
             "/v1/profile/me",
             body={"profile_image_keys": [present_key, missing_key]},
             user_sub=_USER_ID,
-            user_sex="male",
+            user_sex="Male",
         )
 
         with (
@@ -675,7 +675,7 @@ class TestPickBucketForSex:
             "/v1/profile/me",
             body={"selfie_key": good_key},
             user_sub=_USER_ID,
-            user_sex="male",
+            user_sex="Male",
         )
 
         with (
@@ -704,7 +704,7 @@ class TestPickBucketForSex:
     def test_handler_uses_female_bucket_for_female_user(self):
         mod = _import_handler()
         # Build a female-user current row
-        female_row = {**_CURRENT_ROW_VALUES, "sex": "female"}
+        female_row = {**_CURRENT_ROW_VALUES, "sex": "Female"}
         female_user_id = "fedcba98-7654-3210-fedc-ba9876543210"
         female_hash = hashlib.sha256(female_user_id.encode()).hexdigest()
         female_selfie_key = f"{female_hash}/Selfie/{uuid.uuid4()}.jpg"
@@ -718,7 +718,7 @@ class TestPickBucketForSex:
             "/v1/profile/me",
             body={"selfie_key": female_selfie_key},
             user_sub=female_user_id,
-            user_sex="female",
+            user_sex="Female",
         )
 
         with (

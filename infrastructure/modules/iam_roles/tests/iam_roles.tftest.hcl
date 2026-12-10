@@ -2230,3 +2230,40 @@ run "role_arns_output_contains_uploads_writer" {
     error_message = "role_arns[uploads_writer] must be wired to aws_iam_role.uploads_writer.arn"
   }
 }
+
+run "aurora_writer_photo_buckets_head_inline_policy_exists" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = can(aws_iam_role_policy.aurora_writer_photo_buckets_head.name)
+    error_message = "aurora_writer must declare the photo-bucket HeadObject inline policy"
+  }
+}
+
+run "aurora_writer_photo_buckets_head_scoped_to_both_buckets_read_only" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_photo_bucket_arn         = "arn:aws:s3:::knotify-photos-male-test"
+    female_photo_bucket_arn       = "arn:aws:s3:::knotify-photos-female-test"
+  }
+
+  # The mocked policy-document json is "{}", so assert on the configured statements.
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.aurora_writer_photo_buckets_head.statement) == 2
+      && alltrue([
+        for st in data.aws_iam_policy_document.aurora_writer_photo_buckets_head.statement :
+        length(st.resources) == 2 && alltrue([for a in st.actions : contains(["s3:GetObject", "s3:ListBucket"], a)])
+      ])
+    )
+    error_message = "photo-bucket policy must be read-only (GetObject + ListBucket) on exactly the two photo buckets"
+  }
+}

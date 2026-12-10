@@ -659,13 +659,22 @@ def _json_response(status_code: int, body: Any) -> dict:
     }
 
 
-def _pick_bucket_name(sex: str) -> str | None:
+def _normalise_sex(value: Any) -> str | None:
     """
-    Map a user's sex value to the correct S3 bucket name.
+    Map any casing of 'male'/'female' to the canonical DB value ('Male' /
+    'Female', per the users.sex CHECK constraint). Returns None for anything else.
+    """
+    if not isinstance(value, str):
+        return None
+    return {"male": "Male", "female": "Female"}.get(value.strip().lower())
 
-    Returns the bucket name for 'male' or 'female' (case-sensitive, lowercase).
-    Returns None for any other value — the caller returns 400 when this happens
-    because the user's sex claim is missing or unrecognised.
+
+def _pick_bucket_name(sex: str | None) -> str | None:
+    """
+    Map a user's sex value to the correct S3 bucket name (case-insensitive).
+
+    Returns None for any unrecognised value — the caller returns 400 because
+    the user's sex is not known.
 
     Uses the same MALE_BUCKET_NAME / FEMALE_BUCKET_NAME env vars as the uploads
     Lambda (story 15.F1.5) so both Lambdas share the same Terraform outputs.
@@ -673,9 +682,10 @@ def _pick_bucket_name(sex: str) -> str | None:
     Note: reads env vars at call time (not from module-level globals) so that
     test patches to os.environ are respected without reimporting the module.
     """
-    if sex == "male":
+    canonical = _normalise_sex(sex)
+    if canonical == "Male":
         return os.environ.get("MALE_BUCKET_NAME", "")
-    if sex == "female":
+    if canonical == "Female":
         return os.environ.get("FEMALE_BUCKET_NAME", "")
     return None
 
@@ -737,6 +747,12 @@ def _check_image_keys_exist(
             error_code = exc.response["Error"]["Code"]
             if error_code in ("404", "NoSuchKey"):
                 return key
+            # 403 here means the Lambda role lacks s3:GetObject/s3:ListBucket
+            # (a deployment fault, not a missing key) — surface it, don't mask it.
+            logger.error(
+                "image_key_head_object_failed",
+                extra={"bucket": bucket, "key": key, "error_code": error_code},
+            )
             raise
     return None
 
@@ -1015,6 +1031,14 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
        call _write_cognito_profile_complete (best-effort; see its docstring).
     7. Return the updated full profile (200).
 
+    Early partial PATCH (registration): any subset of the accepted fields is
+    valid, e.g. just {"sex": "Male"}. sex is normalised to 'Male'/'Female'
+    (400 invalid_sex otherwise); it is write-once (NULL -> value), re-sending the
+    same value is idempotent, a different value is 400 immutable_field. The
+    profile is completed (profile_complete_verified, Cognito custom:profile_complete
+    + gender, deck refresh) only on the PATCH that makes all 34 required fields
+    non-NULL.
+
     `siblings` (optional list) is full-replace: inside the same transaction the
     caller's siblings rows are deleted and re-inserted. Both this response and
     GET /v1/profile/me include `siblings`.
@@ -1037,6 +1061,14 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
         k: v for k, v in patch_data.items() if k in _ALL_PATCH_FIELDS or k == "siblings"
     }
     siblings = patch_data.pop("siblings", None)
+
+    if "sex" in patch_data:
+        canonical_sex = _normalise_sex(patch_data["sex"])
+        if canonical_sex is None:
+            return _json_response(
+                400, {"error": "invalid_sex", "detail": "sex must be Male or Female"}
+            )
+        patch_data["sex"] = canonical_sex
 
     if not patch_data and siblings is None:
         return _json_response(400, {"error": "no_valid_fields"})
@@ -1091,18 +1123,19 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
                     return _json_response(403, ownership_err)
 
                 # 2b-ii: S3 headObject existence check.
-                # The bucket is chosen by the user's sex from the JWT claim.
-                # user_sex comes from the JWT custom:user_sex claim (lowercase
-                # 'male'/'female' — set by the Cognito pre-token-generation Lambda).
-                bucket = _pick_bucket_name(user_sex)
+                # The bucket is chosen by the user's sex: the PATCH body's sex
+                # (already validated) else the DB row's. The JWT claim is NOT
+                # used — it is empty until profile completion. The immutable
+                # check above guarantees body and DB agree when both are set.
+                bucket = _pick_bucket_name(patch_data.get("sex") or current.get("sex"))
                 if bucket is None:
                     logger.warning(
                         "image_key_patch_sex_unresolved",
-                        extra={"user_id": user_id, "user_sex": user_sex},
+                        extra={"user_id": user_id},
                     )
                     return _json_response(
                         400,
-                        {"error": "sex_not_configured", "detail": "user sex must be male or female"},
+                        {"error": "sex_not_configured", "detail": "user sex must be Male or Female"},
                     )
 
                 all_keys_to_check: list[str] = []
