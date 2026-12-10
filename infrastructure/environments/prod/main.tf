@@ -653,6 +653,11 @@ module "profile" {
     # ARN of the refresh_deck_view Lambda — async-invoked by the profile PATCH
     # handler when profile_complete_verified flips false→true (story 7.4).
     REFRESH_LAMBDA_ARN = module.refresh_deck_view.function_arn
+
+    # Photo buckets — PATCH /v1/profile/me HeadObject-validates profile_image_keys
+    # and selfie_key against the bucket for the user's sex.
+    MALE_BUCKET_NAME   = module.s3.male_bucket_name
+    FEMALE_BUCKET_NAME = module.s3.female_bucket_name
   })
 }
 

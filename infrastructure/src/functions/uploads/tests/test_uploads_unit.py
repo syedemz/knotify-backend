@@ -108,7 +108,7 @@ def _make_event(
     path: str,
     *,
     user_id: str = "11111111-1111-1111-1111-111111111111",
-    user_sex: str = "male",
+    user_sex: str = "Male",
     body: dict | None = None,
     headers: dict | None = None,
 ) -> dict:
@@ -166,12 +166,17 @@ class TestGetUserIdFromJwt:
 class TestPickBucket:
     def test_given_male_sex_when_pick_bucket_then_returns_male_bucket(self):
         mod = _import_handler()
-        result = mod._pick_bucket("male")
+        result = mod._pick_bucket("Male")
         assert result == _MALE_BUCKET
+
+    def test_given_lowercase_sex_when_pick_bucket_then_matches_case_insensitively(self):
+        mod = _import_handler()
+        assert mod._pick_bucket("male") == _MALE_BUCKET
+        assert mod._pick_bucket("female") == _FEMALE_BUCKET
 
     def test_given_female_sex_when_pick_bucket_then_returns_female_bucket(self):
         mod = _import_handler()
-        result = mod._pick_bucket("female")
+        result = mod._pick_bucket("Female")
         assert result == _FEMALE_BUCKET
 
     def test_given_unknown_sex_when_pick_bucket_then_returns_none(self):
@@ -222,7 +227,7 @@ class TestBuildObjectKey:
 
 
 class TestHandlePostPresign:
-    def _make_mock_conn(self, sex: str = "male"):
+    def _make_mock_conn(self, sex: str = "Male"):
         """Return a mock DB connection that simulates sex lookup."""
         mock_conn = MagicMock()
         mock_cursor = MagicMock()
@@ -242,7 +247,7 @@ class TestHandlePostPresign:
         )
 
         # Patch _get_conn and boto3 S3 client
-        mock_conn = self._make_mock_conn("male")
+        mock_conn = self._make_mock_conn("Male")
         mock_s3 = MagicMock()
         mock_s3.generate_presigned_url.return_value = "https://s3.example.com/presigned"
 
@@ -263,6 +268,37 @@ class TestHandlePostPresign:
         assert "expiresAt" in body
         expected_hash = hashlib.sha256(user_id.encode()).hexdigest()
         assert body["objectKey"].startswith(f"{expected_hash}/Selfie/")
+
+    def test_given_non_jpeg_content_type_when_presign_then_returns_400_unsupported(self):
+        mod = _import_handler()
+        user_id = "bbbbbbbb-0000-0000-0000-bbbbbbbbbbbb"
+        for route, handler_name in (
+            ("/v1/profile/photos", "_handle_post_profile_photos"),
+            ("/v1/profile/selfie", "_handle_post_profile_selfie"),
+        ):
+            event = _make_event(
+                "POST", route, user_id=user_id,
+                body={"contentType": "image/png", "fileName": "a.png"},
+            )
+            result = getattr(mod, handler_name)(event, user_id)
+            assert result["statusCode"] == 400
+            assert json.loads(result["body"])["error"] == "unsupported_content_type"
+
+    def test_given_user_row_with_null_sex_when_presign_then_returns_400_sex_not_configured(self):
+        mod = _import_handler()
+        user_id = "dddddddd-0000-0000-0000-dddddddddddd"
+        event = _make_event(
+            "POST", "/v1/profile/photos", user_id=user_id,
+            body={"contentType": "image/jpeg", "fileName": "a.jpg"},
+        )
+        mock_conn = self._make_mock_conn(None)
+        with patch.object(mod, "_get_conn", return_value=mock_conn):
+            with patch("knotify_db.rls_context") as mock_ctx:
+                mock_ctx.return_value.__enter__ = MagicMock(return_value=None)
+                mock_ctx.return_value.__exit__ = MagicMock(return_value=False)
+                result = mod._handle_post_profile_photos(event, user_id)
+        assert result["statusCode"] == 400
+        assert json.loads(result["body"])["error"] == "sex_not_configured"
 
     def test_given_missing_body_when_presign_then_returns_400(self):
         mod = _import_handler()
@@ -314,7 +350,7 @@ class TestHandlePostPresign:
             body={"contentType": "image/jpeg", "fileName": "photo.jpg"},
         )
 
-        mock_conn = self._make_mock_conn("male")
+        mock_conn = self._make_mock_conn("Male")
         mock_s3 = MagicMock()
         mock_s3.generate_presigned_url.return_value = "https://s3.example.com/presigned"
 
@@ -339,7 +375,7 @@ class TestHandlePostPresign:
 
 
 class TestRouteDispatcher:
-    def _make_mock_conn(self, sex: str = "male"):
+    def _make_mock_conn(self, sex: str = "Male"):
         mock_conn = MagicMock()
         mock_cursor = MagicMock()
         mock_cursor.__enter__ = MagicMock(return_value=mock_cursor)
@@ -363,7 +399,7 @@ class TestRouteDispatcher:
             body={"contentType": "image/jpeg", "fileName": "p.jpg"},
         )
 
-        mock_conn = self._make_mock_conn("female")
+        mock_conn = self._make_mock_conn("Female")
         mock_s3 = MagicMock()
         mock_s3.generate_presigned_url.return_value = "https://s3.example.com/p"
 
@@ -387,7 +423,7 @@ class TestRouteDispatcher:
             body={"contentType": "image/jpeg", "fileName": "s.jpg"},
         )
 
-        mock_conn = self._make_mock_conn("female")
+        mock_conn = self._make_mock_conn("Female")
         mock_s3 = MagicMock()
         mock_s3.generate_presigned_url.return_value = "https://s3.example.com/s"
 
@@ -422,7 +458,7 @@ class TestCrossSexImpossibility:
         mock_cursor = MagicMock()
         mock_cursor.__enter__ = MagicMock(return_value=mock_cursor)
         mock_cursor.__exit__ = MagicMock(return_value=False)
-        mock_cursor.fetchone.return_value = ("male",)
+        mock_cursor.fetchone.return_value = ("Male",)
         mock_conn.cursor.return_value = mock_cursor
 
         # Capture what bucket was used in generate_presigned_url
@@ -462,7 +498,7 @@ class TestCrossSexImpossibility:
         mock_cursor = MagicMock()
         mock_cursor.__enter__ = MagicMock(return_value=mock_cursor)
         mock_cursor.__exit__ = MagicMock(return_value=False)
-        mock_cursor.fetchone.return_value = ("female",)
+        mock_cursor.fetchone.return_value = ("Female",)
         mock_conn.cursor.return_value = mock_cursor
 
         captured_params: list = []
