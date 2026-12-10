@@ -170,6 +170,19 @@ WHERE (user_a = %s::uuid AND user_b = %s::uuid)
    OR (user_a = %s::uuid AND user_b = %s::uuid)
 """
 
+# Soft-deleted users keep their rows (and their pending requests) for 30 days.
+# Hide any request whose from/to party is soft-deleted.  Positive EXISTS (not
+# NOT EXISTS ... deleted_at IS NOT NULL) so that if RLS on `users` ever hides a
+# counterpart row the request is hidden too (fail closed).  Friend requests are
+# always opposite-sex, so the counterpart is visible under users_opposite_sex_only
+# and the caller's own row is visible via the self clause.
+_BOTH_PARTIES_LIVE = (
+    "  AND EXISTS (SELECT 1 FROM users lu WHERE lu.user_id = fr.from_user_id "
+    "AND lu.deleted_at IS NULL) "
+    "  AND EXISTS (SELECT 1 FROM users lu WHERE lu.user_id = fr.to_user_id "
+    "AND lu.deleted_at IS NULL)"
+)
+
 # GET /v1/friend-requests — block-filter applied to both from_user_id and to_user_id.
 # Column names match migration 0005_create_friend_requests.sql:
 #   request_id, from_user_id, to_user_id, status, created_at, responded_at.
@@ -188,6 +201,7 @@ _SELECT_FRIEND_REQUESTS_SQL = (
     "  AND fr.status = 'pending' "
     "  AND {bf_from} "
     "  AND {bf_to}"
+    + _BOTH_PARTIES_LIVE
 )
 
 # FR-1: direction='incoming' — only requests sent TO the caller.
@@ -199,6 +213,7 @@ _SELECT_FRIEND_REQUESTS_INCOMING_SQL = (
     "  AND fr.status = 'pending' "
     "  AND {bf_from} "
     "  AND {bf_to}"
+    + _BOTH_PARTIES_LIVE
 )
 
 # FR-1: direction='outgoing' — only requests sent BY the caller.
@@ -210,6 +225,7 @@ _SELECT_FRIEND_REQUESTS_OUTGOING_SQL = (
     "  AND fr.status = 'pending' "
     "  AND {bf_from} "
     "  AND {bf_to}"
+    + _BOTH_PARTIES_LIVE
 )
 
 # POST /v1/friend-requests — INSERT with RETURNING
@@ -226,6 +242,22 @@ FROM friend_requests
 WHERE request_id = %s::uuid
   AND status = 'pending'
 FOR UPDATE
+"""
+
+# Accept: sender liveness check (run after the row lock).  No row = the sender
+# was soft-deleted (or is not visible), so the accept must not create a friendship.
+_SELECT_USER_IS_LIVE_SQL = """
+SELECT 1
+FROM users
+WHERE user_id = %s::uuid
+  AND deleted_at IS NULL
+"""
+
+# Accept of a deleted sender's request: retire it so it does not linger.
+_UPDATE_REQUEST_CANCELLED_SQL = """
+UPDATE friend_requests
+SET status = 'cancelled', responded_at = NOW()
+WHERE request_id = %s::uuid
 """
 
 # Accept: UPDATE status. responded_at is the lifecycle audit column per
@@ -305,6 +337,7 @@ WHERE user_id = %s::uuid
 # F5.3: inbound-profession criteria check — one round-trip that fetches both
 # the recipient's filter settings and the sender's professional_category.
 # Parameters bind (recipient_id, sender_id).
+# No row = recipient is soft-deleted or does not exist (410 user_deleted).
 # Returns a row (inbound_profession_filter_enabled bool,
 #                 inbound_profession_filter_values text[],
 #                 sender_professional_category text).
@@ -316,6 +349,7 @@ SELECT
 FROM users r
 JOIN users s ON TRUE
 WHERE r.user_id = %s::uuid
+  AND r.deleted_at IS NULL
   AND s.user_id = %s::uuid
 """
 
@@ -815,7 +849,9 @@ def _handle_post_friend_requests(event: dict, user_id: str, user_sex: str) -> di
         (1b) _SELECT_CRITERIA_SQL(target, requester) — story 15.F5.3 defense-in-depth:
               recipient's inbound-profession filter. Runs after block check (blocked
               takes priority) and before already-friends (we do not reveal relationship
-              state to a filtered sender) →
+              state to a filtered sender). The same query requires the recipient
+              to be live: no row (soft-deleted / nonexistent) → ROLLBACK →
+              410 {"error": "user_deleted"} →
             if criteria_not_met → ROLLBACK → 403 {"code": "criteria_not_met", "message": ""}
         (2) _SELECT_FRIENDSHIP_SQL(canonical_pair) — already-friends check runs
               second so the caller sees "already friends" rather than "you already
@@ -890,10 +926,11 @@ def _handle_post_friend_requests(event: dict, user_id: str, user_sex: str) -> di
             with conn.cursor() as cur:
                 cur.execute(_SELECT_CRITERIA_SQL, (target_user_id, requester_id))
                 criteria_row = cur.fetchone()
-            if criteria_row is not None:
-                _filter_enabled, _filter_values, _sender_profession = criteria_row
-                if _criteria_not_met(_filter_enabled, _filter_values or [], _sender_profession):
-                    return _json_response(403, {"code": "criteria_not_met", "message": ""})
+            if criteria_row is None:
+                return _json_response(410, {"error": "user_deleted"})
+            _filter_enabled, _filter_values, _sender_profession = criteria_row
+            if _criteria_not_met(_filter_enabled, _filter_values or [], _sender_profession):
+                return _json_response(403, {"code": "criteria_not_met", "message": ""})
 
             # (2) Already-friends check — second so "already friends" takes
             #     precedence over "you already requested" when both are true
@@ -979,6 +1016,8 @@ def _handle_accept_friend_request(
       BEGIN →
         SELECT ... FOR UPDATE (locks the row, prevents concurrent double-accept) →
         if not found → 404 {"error":"not_found"} (row was deleted by a block)
+        if the sender is soft-deleted → UPDATE status = 'cancelled', COMMIT,
+          410 {"error":"user_deleted"} (no friendship, notification or room)
         UPDATE friend_requests SET status = 'accepted'  (the request being accepted)
         INSERT INTO friendships using lex-min/max canonical ordering
         UPDATE friend_requests SET status = 'cancelled' (reverse-direction pending,
@@ -1029,6 +1068,14 @@ def _handle_accept_friend_request(
             from_user_id = str(request["from_user_id"])
             to_user_id = str(request["to_user_id"])
             user_a, user_b = _canonical_pair(from_user_id, to_user_id)
+
+            with conn.cursor() as cur:
+                cur.execute(_SELECT_USER_IS_LIVE_SQL, (from_user_id,))
+                sender_is_live = cur.fetchone() is not None
+                if not sender_is_live:
+                    cur.execute(_UPDATE_REQUEST_CANCELLED_SQL, (request_id,))
+            if not sender_is_live:
+                return _json_response(410, {"error": "user_deleted"})
 
             with conn.cursor() as cur:
                 cur.execute(_UPDATE_REQUEST_ACCEPTED_SQL, (request_id,))

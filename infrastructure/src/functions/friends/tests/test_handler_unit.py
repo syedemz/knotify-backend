@@ -654,7 +654,8 @@ class TestPostFriendRequests:
 
         # Pre-flight fetchone calls must return None so the already-friends and
         # reverse-pending checks pass before the INSERT raises UniqueViolation.
-        cur.fetchone.return_value = None
+        # First fetchone is the criteria/recipient-live row (must exist, else 410).
+        cur.fetchone.side_effect = [(False, [], None), None, None]
 
         # Simulate UniqueViolation by patching psycopg2.errors
         import psycopg2.errors
