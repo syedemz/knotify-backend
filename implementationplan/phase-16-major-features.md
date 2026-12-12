@@ -222,6 +222,7 @@ stories:
     title: Resolve the Cognito username from the sub in every admin call
     agent: backenddeveloper
     done: false
+    tracking_issue: 241
     depends_on: [16.F7.2]
     acceptance_criteria:
       - New helper `resolve_cognito_username(user_pool_id, sub) -> str | None` in the `knotify_obs` layer, using `ListUsers` with `Filter='sub = "<sub>"'`. The sub is validated as a UUID before it enters the filter string.
@@ -237,6 +238,7 @@ stories:
     title: Google identity provider, Cognito domain and OAuth app client
     agent: backenddeveloper
     done: false
+    tracking_issue: 242
     depends_on: [16.F1.1]
     acceptance_criteria:
       - `modules/cognito` gains `aws_cognito_user_pool_domain` (prefix domain `knotify-<env>`, variable) and `aws_cognito_identity_provider` for Google, scopes `openid email profile`.
@@ -254,6 +256,7 @@ stories:
     title: Pre-sign-up trigger — safe account linking
     agent: backenddeveloper
     done: false
+    tracking_issue: 243
     depends_on: [16.F1.2]
     acceptance_criteria:
       - New Lambda `cognito_pre_sign_up` wired as the pool's `pre_sign_up` trigger.
@@ -273,6 +276,7 @@ stories:
     title: Move the user pool from the Plus plan to Essentials
     agent: backenddeveloper
     done: false
+    tracking_issue: 244
     depends_on: [16.F1.3]
     acceptance_criteria:
       - `user_pool_tier = "ESSENTIALS"` and the advanced-security add-on is removed or OFF, for dev. Prod variable is set the same way.
@@ -287,6 +291,7 @@ stories:
     title: Schema — user_photos, photo_access_grants and privacy columns
     agent: backenddeveloper
     done: false
+    tracking_issue: 245
     depends_on: []
     acceptance_criteria:
       - Migration 0026 plus rollback. `db-schema.json` updated.
@@ -304,6 +309,7 @@ stories:
     title: Image layer and photo-bucket hardening
     agent: backenddeveloper
     done: false
+    tracking_issue: 246
     depends_on: [16.F2.1]
     acceptance_criteria:
       - New Lambda layer with a pinned Pillow build for python3.14 arm64, built by a script like `layers/db/build.sh`. If no such wheel exists, fall back to a supported runtime for this one function and record it.
@@ -320,6 +326,7 @@ stories:
     title: Photo endpoints — presign, complete, list, delete, set main
     agent: backenddeveloper
     done: false
+    tracking_issue: 247
     depends_on: [16.F2.2]
     acceptance_criteria:
       - `POST /v1/profile/gallery` creates a `pending` row and returns a presigned POST limited to `image/jpeg` and 10 MB by a signed `content-length-range` (the current presigned PUT cannot enforce size). Target `Incoming/<h>/<photo_id>.jpg`.
@@ -344,6 +351,7 @@ stories:
     title: Photo privacy settings endpoint
     agent: backenddeveloper
     done: false
+    tracking_issue: 248
     depends_on: [16.F2.3]
     acceptance_criteria:
       - `GET` and `PATCH /v1/profile/photo-settings` with `{ public_photos_visible, friends_photos_visible, avatar_key, avatar_active }`. All fields optional on PATCH, at least one required. The response is always the full resulting state.
@@ -360,6 +368,7 @@ stories:
     title: Per-friend photo access
     agent: backenddeveloper
     done: false
+    tracking_issue: 249
     depends_on: [16.F2.4]
     acceptance_criteria:
       - `PUT` and `DELETE /v1/friends/{userId}/photo-access` create or remove the caller's grant for that friend. Both idempotent. Not friends → 404.
@@ -373,6 +382,7 @@ stories:
     title: One visibility resolver and a cached URL signer
     agent: backenddeveloper
     done: false
+    tracking_issue: 250
     depends_on: [16.F2.5]
     acceptance_criteria:
       - New module `knotify_obs/photo_visibility.py` with a pure function implementing the tables in this PRD's context_summary. No other file may decide whether a photo is clear.
@@ -392,6 +402,7 @@ stories:
     title: Apply the resolver to every public-tier surface
     agent: backenddeveloper
     done: false
+    tracking_issue: 251
     depends_on: [16.F2.6]
     acceptance_criteria:
       - `display_photo` is returned by `GET /v1/match/deck`, `POST /v1/match/search`, `GET /v1/bookmarks`, `GET /v1/blocks` and `GET /v1/profiles?username=`.
@@ -406,6 +417,7 @@ stories:
     title: Apply the resolver to friends and profile views
     agent: backenddeveloper
     done: false
+    tracking_issue: 252
     depends_on: [16.F2.7]
     acceptance_criteria:
       - `GET /v1/friends` returns `display_photo` at FRIEND tier.
@@ -422,6 +434,7 @@ stories:
     title: Dedicated document bucket and table
     agent: backenddeveloper
     done: false
+    tracking_issue: 253
     depends_on: [16.F2.8]
     acceptance_criteria:
       - Bucket `knotify-profile-validation-documents-<env>-<suffix>` (S3 names must be lower case). One bucket for both sexes.
@@ -436,6 +449,7 @@ stories:
     title: Document upload endpoints and the selfie gate
     agent: backenddeveloper
     done: false
+    tracking_issue: 254
     depends_on: [16.F3.1]
     acceptance_criteria:
       - `POST /v1/profile/identity-document` returns a presigned POST for `application/pdf` or `image/jpeg`, 1 KB to 10 MB.
@@ -453,6 +467,7 @@ stories:
     title: News table and hourly feed ingestion
     agent: backenddeveloper
     done: false
+    tracking_issue: 255
     depends_on: [16.F3.2]
     acceptance_criteria:
       - DynamoDB table `NewsArticles`, on-demand. PK `category` (`kashmir` | `international`), SK `<published_at>#<hash of url>`, TTL 7 days.
@@ -470,6 +485,7 @@ stories:
     title: GET /v1/news
     agent: backenddeveloper
     done: false
+    tracking_issue: 256
     depends_on: [16.F5.1]
     acceptance_criteria:
       - `GET /v1/news?category=&seed=&cursor=&limit=` (limit 1–30, default 20), behind the JWT authorizer.
@@ -487,6 +503,7 @@ stories:
     title: YouTube Shorts ingestion from a channel table managed without deploys
     agent: backenddeveloper
     done: false
+    tracking_issue: 257
     depends_on: [16.F5.2]
     acceptance_criteria:
       - DynamoDB table `Reels`, PK `feed` (`kashmir`), SK `<source>#<external_id>`. TTL 14 days for YouTube items, well inside YouTube's 30-day storage limit.
@@ -508,6 +525,7 @@ stories:
     title: GET /v1/reels
     agent: backenddeveloper
     done: false
+    tracking_issue: 258
     depends_on: [16.F6.1]
     acceptance_criteria:
       - `GET /v1/reels?seed=&cursor=&limit=` (default 10, max 20), JWT required. Same seeded paging rules as F5.2; newer items weighted first and channels spread out.
@@ -520,6 +538,7 @@ stories:
     title: Hand-picked Instagram reels
     agent: backenddeveloper
     done: false
+    tracking_issue: 259
     depends_on: [16.F6.2]
     acceptance_criteria:
       - First step: confirm the tokenless oEmbed endpoint answers for a real public reel (only a fake link was tested so far). If it does not, stop and report before building the rest.
@@ -539,6 +558,7 @@ stories:
     title: Send Cognito email from our own domain through SES (LATER)
     agent: backenddeveloper
     done: false
+    tracking_issue: 260
     deferred: true  # LATER (owner decision 2026-12-13): no domain yet. Not dispatched; does not block phase completion.
     depends_on: []
     acceptance_criteria:
@@ -557,6 +577,7 @@ stories:
     title: Account deletion covers every new file and row
     agent: backenddeveloper
     done: false
+    tracking_issue: 261
     depends_on: [16.F3.2, 16.F2.8]
     acceptance_criteria:
       - New Step Functions step deletes every version of every object under `<h>/` and `Incoming/<h>/` in both photo buckets and the document bucket. Present in both the soft and the hard branch. Succeeds when there is nothing to delete.
@@ -570,6 +591,7 @@ stories:
     title: End-to-end privacy test on dev
     agent: backenddeveloper
     done: false
+    tracking_issue: 262
     depends_on: [16.F7.1]
     acceptance_criteria:
       - This story writes the test and runs what it can against mocks in CI. The full run against dev happens right after group A's merge (the deploy only applies on merge); its result is recorded in `context.md`.
@@ -584,6 +606,7 @@ stories:
     title: Remove the legacy photo upload paths (LATER)
     agent: backenddeveloper
     done: false
+    tracking_issue: 263
     deferred: true  # LATER: only after frontend phase 18 is released and old builds are gone. Does not block phase completion.
     depends_on: [16.F7.2]
     acceptance_criteria:
