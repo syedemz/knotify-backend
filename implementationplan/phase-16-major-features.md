@@ -1,6 +1,6 @@
 phase: 16
 title: Major features — Google sign-in, real photos with blur/avatar privacy, ID documents, email sender, news, reels
-last_updated: 2026-12-12 (created 2026-12-11 from questions/Final-Large-Phase.txt; 2026-12-12 hand-picked Instagram reels, WebP rules; not started)
+last_updated: 2026-12-13 (created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
 
 context_summary: |
   Phase 16 is the backend counterpart to `knotify-frontend` phase 18. Source of
@@ -19,9 +19,29 @@ context_summary: |
   `questions/account-deletion-data-wipe-prd.md`. The rest of that second PRD
   (allowlist wipe of old profile columns) stays a separate piece of work.
 
-  **Execution order.** F1 → F2 → F3 → F5 → F6 → F4 → F7, strictly serial. Each
-  backend group lands before the matching frontend group. F4 moves to whenever
-  the domain exists and blocks nothing else.
+  **Execution order and deployment groups (owner decision 2026-12-13).** Two
+  deployment groups, strictly serial. Each group is its own PR into
+  `development` and is merged and applied to dev before the next group starts:
+    - Group A — photos, ID documents, news, reels, close-out: F2 → F3 → F5 → F6 → F7.
+    - Group B — Google sign-in: F1. F1.1 depends on F7.2, so it starts only
+      after group A is merged.
+  Criteria that need dev (manual runs, latency, signed-URL 403 checks,
+  integration tests) are run right after the group's merge. A failure there is
+  fixed in a `fix/*` PR before the next group starts.
+  `deferred: true` stories (F4.1 email sender, F7.3 legacy photo endpoint
+  removal) are LATER: they do not block phase completion.
+
+  **Compatibility with the app in use today.** The released app uploads with a
+  presigned PUT to `POST /v1/profile/photos` and saves keys through
+  `PATCH /v1/profile/me` `profile_image_keys`. Both keep working until frontend
+  phase 18 is released: the new photo endpoints live under
+  `/v1/profile/gallery`, and legacy keys sent through PATCH are imported into
+  `user_photos` by the same WebP pipeline. Old builds that read `photo_url` show
+  the default picture once F2.7 lands; accepted. F7.3 removes the legacy paths.
+
+  **Endpoint docs for the frontend.** Every new or changed endpoint is written up
+  in `docs/architecture/api-phase-16.md` (request, response, error codes,
+  examples) in the story that builds it. Frontend phase 18 builds against it.
 
   **Facts verified on 2026-12-11 (dev account, repo, live feeds, official docs).**
     - Dev DB is Supabase (`use_supabase = true`). Lambdas are python3.14 arm64,
@@ -126,8 +146,8 @@ context_summary: |
     | Needed for | Item |
     |---|---|
     | F1.2 | Google Cloud project, OAuth consent screen, Web client id + secret (stored 2026-12-13 as `knotify/<env>/google-oauth`) |
-    | F4.1 | A domain the owner controls |
-    | F6.1 | YouTube Data API key (stored 2026-12-13); ticks on the channel list in `questions/reels-channels.md` |
+    | F4.1 | A domain the owner controls (deferred: no domain yet) |
+    | F6.1 | YouTube Data API key (stored 2026-12-13); channel list — all 100 approved by the owner on 2026-12-13 |
     | F6.3 | Public Instagram reel links chosen by the owner (no Meta account needed) |
     Secrets go into Secrets Manager by hand. Never into tfvars or git.
 
@@ -142,8 +162,10 @@ context_summary: |
     - `knotify.com` is registered until 2028-07 and parked with a domain
       reseller. `knotify.app` is registered until 2027-07 at GoDaddy; check
       whether the owner already holds it.
-    - With Google sign-up, no verification code is sent, so this is NOT urgent.
-      It becomes required when email sign-up or password reset is offered.
+    - Email sign-up stays available next to Google (owner decision 2026-12-13),
+      and every email sign-up sends a verification code. Google sign-ups send
+      none. The 50-a-day cap is enough for development; F4.1 must land before a
+      public launch.
 
   **Findings: Cognito cost.** The pool is on the PLUS plan: $0.020 per monthly
   user with no free tier. Essentials has 10,000 free users a month, then $0.015,
@@ -179,8 +201,8 @@ context_summary: |
       Shorts play without login. The app offers "Open in YouTube / Instagram".
 
   **Open decisions (defaults below apply unless the owner says otherwise).**
-    1. Email sign-up is hidden, not deleted (see frontend PRD). Apple requires a
-       second privacy-preserving login next to Google, so iOS will need it.
+    1. DECIDED 2026-12-13: new users get both options, Google and email +
+       password. Email sign-up stays fully visible.
     2. News refreshes hourly instead of every 6 hours. The cost difference is
        cents, and "fresh" is the stated goal. One Terraform variable.
     3. Users who register with photos never see toggle 3, as specified. To let
@@ -200,7 +222,7 @@ stories:
     title: Resolve the Cognito username from the sub in every admin call
     agent: backenddeveloper
     done: false
-    depends_on: []
+    depends_on: [16.F7.2]
     acceptance_criteria:
       - New helper `resolve_cognito_username(user_pool_id, sub) -> str | None` in the `knotify_obs` layer, using `ListUsers` with `Filter='sub = "<sub>"'`. The sub is validated as a UUID before it enters the filter string.
       - `_write_cognito_profile_complete` in `profile/handler.py` uses it instead of `Username=user_id`.
@@ -244,6 +266,7 @@ stories:
       - `cognito_post_confirmation` — a new CloudWatch alarm on `db_insert_failed`. Today a failed insert is only logged, which leaves a login with no profile.
       - `cognito_post_confirmation` ignores given_name/family_name/gender when the username is federated, as a second guard.
       - Unit tests for every branch. One manual dev run for each of — new Google user, Google user with an existing email account, existing email user still logging in with a password.
+      - Account deletion works for a Google account, including when the Cognito user is already gone, and the same Google account can sign up again afterwards (moved here from F7.1).
     notes: ""
 
   - id: 16.F1.4
@@ -253,7 +276,8 @@ stories:
     depends_on: [16.F1.3]
     acceptance_criteria:
       - `user_pool_tier = "ESSENTIALS"` and the advanced-security add-on is removed or OFF, for dev. Prod variable is set the same way.
-      - After apply, a fresh access token still carries `custom:profile_complete` and `custom:user_sex`.
+      - `modules/cognito/main.tf:151` says advanced security AUDIT is the minimum for the V2 pre-token trigger. So: first switch the plan to Essentials with advanced security still AUDIT, apply, and confirm a fresh access token carries `custom:profile_complete` and `custom:user_sex`. Only then switch advanced security off and check again. If the claims disappear at either step, roll back and keep the earlier setting.
+      - The code comment at line 151 is corrected to what was found.
       - `architecture.md` records that compromised-credential detection was given up and how to turn it back on.
     notes: "Saves $0.02 per monthly user. Small and independent; can be dropped if the owner wants Plus."
 
@@ -298,19 +322,23 @@ stories:
     done: false
     depends_on: [16.F2.2]
     acceptance_criteria:
-      - `POST /v1/profile/photos` creates a `pending` row and returns a presigned POST limited to `image/jpeg` and 10 MB by a signed `content-length-range` (the current presigned PUT cannot enforce size). Target `Incoming/<h>/<photo_id>.jpg`.
-      - `POST /v1/profile/photos/{photoId}/complete` processes synchronously — read, make variants, write them, delete the original, mark `ready`. Returns the photo with clear URLs. Idempotent. Bad image → 422 `invalid_image` and the row is removed.
+      - `POST /v1/profile/gallery` creates a `pending` row and returns a presigned POST limited to `image/jpeg` and 10 MB by a signed `content-length-range` (the current presigned PUT cannot enforce size). Target `Incoming/<h>/<photo_id>.jpg`.
+      - `POST /v1/profile/gallery/{photoId}/complete` returns 202 at once with `{ status: "processing" }` and starts processing in the background (asynchronous Lambda invoke). The API cannot wait: HTTP API requests are cut off after 30 s.
+      - Processing — read, make variants, write them, delete the original, mark `ready`. Bad image → status `failed` with `invalid_image`, and its objects are removed.
+      - `GET /v1/profile/gallery/{photoId}` returns `{ status: pending|processing|ready|failed, error?, photo? }`; `photo` (with clear URLs) only when `ready`. The app polls this.
+      - `complete` is idempotent: repeating it while processing or after ready changes nothing.
       - The first `ready` photo becomes main automatically.
-      - `GET /v1/profile/photos` lists own photos, main first, then by `created_at`.
-      - `DELETE /v1/profile/photos/{photoId}` removes the row and every object. If it was main, the oldest remaining photo becomes main. `DELETE /v1/profile/photos` removes all.
-      - `PUT /v1/profile/photos/{photoId}/main` copies the five files to `MainProfilePic/<photo_id>/`, then switches `is_main` in one transaction, then deletes the previous folder. Failure at any step leaves the old main photo working.
+      - `GET /v1/profile/gallery` lists own photos, main first, then by `created_at`.
+      - `DELETE /v1/profile/gallery/{photoId}` removes the row and every object. If it was main, the oldest remaining photo becomes main. `DELETE /v1/profile/gallery` removes all.
+      - `PUT /v1/profile/gallery/{photoId}/main` copies the five files to `MainProfilePic/<photo_id>/`, then switches `is_main` in one transaction, then deletes the previous folder. Failure at any step leaves the old main photo working.
       - At most 6 photos, enforced on the server under a lock on the `users` row, counting `pending` rows younger than 1 hour. Older pending rows are cleaned up. The 7th returns 409 `photo_limit_reached`.
       - A photo id belonging to someone else returns 404.
       - Presigning a photo does not touch the avatar. Completing one during registration (`profile_complete_verified = false`) clears `chosen_profile_avatar` and `avatar_active`.
-      - Lambda memory and timeout sized from a measured 10 MB image. Alarm on errors.
+      - Processing budget 50 s (owner decision 2026-12-13): processor Lambda timeout 60 s, memory sized so a measured 10 MB worst case finishes well inside 50 s. A photo still `processing` after 60 s is marked `failed` with `processing_timeout` by the next status read. Alarm on errors and timeouts.
+      - The legacy `POST /v1/profile/photos` presigned PUT keeps working unchanged until F7.3.
       - Rule — apart from `Incoming/` (deleted within 1 day) and `Selfie/`, only `.webp` files exist in the photo buckets. Every stored object has `Content-Type: image/webp` and a long cache header. A test lists a test user's folder after upload and set-main and fails on any other file type.
       - Tests — two parallel uploads at 5 photos give exactly one success; set-main interrupted between copy and commit; delete of the main photo.
-    notes: "Synchronous completion was chosen over an S3 event so the app gets a definite answer and needs no polling. The old selfie presign stays as it is. The same endpoints serve registration and profile edit, so both produce WebP."
+    notes: "Asynchronous because of the 50 s processing budget and the 30 s API limit. New paths so the released app keeps working. The old selfie presign stays as it is. The same endpoints serve registration and profile edit, so both produce WebP."
 
   - id: 16.F2.4
     title: Photo privacy settings endpoint
@@ -323,7 +351,8 @@ stories:
       - `avatar_active → true` requires an avatar, sets both visibility fields to false and deletes all the owner's grants, in one transaction.
       - Setting either visibility field to true while the avatar is active → 409 `avatar_active`.
       - During registration, setting `avatar_key` also activates it and deletes all uploaded photos. The DB commit comes first, then the S3 deletion; leftover objects are cleaned by F7.1.
-      - `PATCH /v1/profile/me` no longer accepts `chosen_profile_avatar`, `photo_url` or `profile_image_keys`. They are ignored, not rejected, so older builds do not crash.
+      - `PATCH /v1/profile/me` no longer accepts `chosen_profile_avatar` or `photo_url` (ignored, not rejected).
+      - Legacy compatibility until F7.3 — when `PATCH /v1/profile/me` receives `profile_image_keys` (released app), each key is validated as today and run through the F2.2 pipeline into `user_photos` (WebP variants and blur; the first becomes main), and the JPEG originals are deleted. Repeating the same keys changes nothing. The import runs in the background through the same asynchronous processor (6 photos could exceed the 30 s request limit); PATCH itself returns at once.
       - Table-driven tests cover every transition, including turning the avatar off with and without photos.
     notes: ""
 
@@ -384,6 +413,7 @@ stories:
       - `GET /v1/profile/me` returns own `display_photo` at SELF tier and the settings from F2.4. Own photos are always clear to their owner.
       - Two existing test users' old JPEG uploads are run through the same processing (WebP variants and blur) by a one-off script, and the old JPEG files and their versions are deleted. Alternatively they are removed, with the owner's approval. Selfies are left as they are.
       - A contract test scans every endpoint's JSON for `ProfileImages/`, `Incoming/`, `Selfie/` or `clear_` strings when the viewer is not entitled, and fails if one appears.
+      - `docs/architecture/api-phase-16.md` documents the gallery, photo-settings and photo-access endpoints and the `display_photo` / `gallery` shapes, with an example for each visibility case.
     notes: ""
 
   # ─── F3: IDENTITY DOCUMENTS ───────────────────────────────────────────────
@@ -414,6 +444,7 @@ stories:
       - `POST /v1/profile/selfie` returns 409 `document_required` when no uploaded document exists. Controlled by `require_identity_document` (default false; switched on once frontend 18.F3.1 is released, so older builds are not stranded).
       - Object keys and file names are never logged.
       - Tests — renamed .exe as PDF is rejected; replacing a document removes the old one; another user's id returns 404.
+      - The identity-document endpoints are added to `docs/architecture/api-phase-16.md`.
     notes: "OCR and face matching will read `identity_documents` and `users.selfie_key` in a later phase."
 
   # ─── F5: NEWS ─────────────────────────────────────────────────────────────
@@ -447,6 +478,7 @@ stories:
       - The same seed gives a stable order across pages. A new seed gives a new order. New articles arriving mid-scroll never cause repeats (the snapshot time is inside the cursor).
       - Fewer than 20 articles in 48 h → extends to 7 days.
       - The result is cached in Lambda memory for 5 minutes per category.
+      - `GET /v1/news` is added to `docs/architecture/api-phase-16.md`.
     notes: ""
 
   # ─── F6: REELS ────────────────────────────────────────────────────────────
@@ -461,7 +493,7 @@ stories:
       - Lambda `reels_ingest` on a schedule, default every 3 hours. API key from Secrets Manager.
       - DynamoDB table `ReelChannels` holds the channels — `channel_id` (PK), `handle`, `name`, `category`, `status` (`active` | `disabled` | `candidate` | `rejected`), `added_at`, `added_by`, `last_ingested_at`, `last_error`. The ingest job reads it on every run, so adding or removing a channel needs no app build and no backend deploy.
       - Script `scripts/manage_channels.py` with `add @handle --category <c>`, `disable`, `enable`, `remove`, `list [--status]`, `approve @handle`, `reject @handle` and `import <file>`. `add` resolves the handle to a channel id with `channels.list?forHandle=` (1 unit) and refuses unknown handles and duplicates. Every change is logged with who made it.
-      - Initial import from `C:\Users\syede\Claude-Master\questions\reel_channels_seed.json`: 100 Kashmir channels researched 2026-12-13, in 8 categories. Only rows the owner ticked in `questions/reels-channels.md` are imported as `active`.
+      - Initial import from `C:\Users\syede\Claude-Master\questions\reel_channels_seed.json`: 100 Kashmir channels researched 2026-12-13, in 8 categories. The owner approved all 100 on 2026-12-13, so all are imported as `active`.
       - `scripts/run_reels_ingest.py` (or a documented `aws lambda invoke`) runs ingestion on demand, so a newly added channel can appear within minutes instead of waiting for the next scheduled run.
       - Categories are free text, so new genres later are only new rows.
       - Per channel, read the Shorts-only playlist (`UUSH` + channel id without `UC`; confirmed working 2026-12-11 but undocumented). If it fails, read the normal uploads playlist and keep videos of 180 s or less whose `/shorts/<id>` address does not redirect to `/watch`.
@@ -470,7 +502,7 @@ stories:
       - Discovery — a daily job runs keyword searches from a configurable list (`kashmiri comedy`, `srinagar food`, …; max 40 searches a day, strict safe search). Channels not yet in `ReelChannels` are written there with status `candidate`, plus subscriber count, number of recent Shorts and sample titles. A candidate goes live only after `manage_channels approve`. Discovered videos are never published directly: Kashmir is a conflict topic, and unreviewed search results could put violent or political clips in a matrimonial app. `rejected` channels are never suggested again.
       - `manage_channels list --status candidate` shows the pending suggestions, newest first.
       - Estimated quota — about 800 of 10,000 units a day for 100 channels, plus discovery. An alarm fires at 70 %.
-    notes: "API key stored 2026-12-13 (`knotify/dev/youtube-api-key`). Waiting only on the owner ticking the channel list. The app never searches YouTube or holds a channel list; it only calls `GET /v1/reels`."
+    notes: "API key stored 2026-12-13 (`knotify/dev/youtube-api-key`). Channel list approved 2026-12-13. The app never searches YouTube or holds a channel list; it only calls `GET /v1/reels`."
 
   - id: 16.F6.2
     title: GET /v1/reels
@@ -481,6 +513,7 @@ stories:
       - `GET /v1/reels?seed=&cursor=&limit=` (default 10, max 20), JWT required. Same seeded paging rules as F5.2; newer items weighted first and channels spread out.
       - Item — `{ id, source: "youtube"|"instagram", external_id, permalink, title, author_name, author_url, published_at }`.
       - `enabled_sources` is a Terraform variable, so a source can be switched off without an app release.
+      - `GET /v1/reels` is added to `docs/architecture/api-phase-16.md`.
     notes: "Seen-tracking is done on the device (18.F6.2). No per-user table is needed."
 
   - id: 16.F6.3
@@ -489,6 +522,7 @@ stories:
     done: false
     depends_on: [16.F6.2]
     acceptance_criteria:
+      - First step: confirm the tokenless oEmbed endpoint answers for a real public reel (only a fake link was tested so far). If it does not, stop and report before building the rest.
       - Script `scripts/add_reel.py <instagram reel link> [--remove]` validates the link through Meta's tokenless oEmbed endpoint and writes it straight into the `Reels` table (`source = instagram`). New reels appear in the app within minutes, with no code release.
       - Accepts only public `instagram.com/reel/<id>` and `/p/<id>` links. Rejects duplicates, private, deleted and non-video posts with a clear message.
       - Can add many links at once from a text file (one link per line) and prints a summary of added, skipped and rejected.
@@ -502,9 +536,10 @@ stories:
   # ─── F4: EMAIL SENDER (runs when the domain exists) ───────────────────────
 
   - id: 16.F4.1
-    title: Send Cognito email from our own domain through SES
+    title: Send Cognito email from our own domain through SES (LATER)
     agent: backenddeveloper
     done: false
+    deferred: true  # LATER (owner decision 2026-12-13): no domain yet. Not dispatched; does not block phase completion.
     depends_on: []
     acceptance_criteria:
       - New module `ses_sender`, created only when `email_domain` is set — domain identity, DKIM, custom MAIL FROM (SPF) and a DMARC record starting at `p=none`.
@@ -514,7 +549,7 @@ stories:
       - Bounces and complaints are recorded, with alarms at 5 % and 0.1 %.
       - `docs/EMAIL.md` covers buying the domain, leaving the SES sandbox (an AWS support request) and the cost table.
       - Verified by real delivery to Gmail and Outlook inboxes with SPF, DKIM and DMARC passing.
-    notes: "Not urgent while sign-up is Google-only. Required before email sign-up or password reset is offered to the public."
+    notes: "Email sign-up stays available, so verification codes go out through Cognito's default sender (50 a day). Fine for development; required before a public launch. Waiting on a domain."
 
   # ─── F7: CLOSE-OUT ────────────────────────────────────────────────────────
 
@@ -527,7 +562,7 @@ stories:
       - New Step Functions step deletes every version of every object under `<h>/` and `Incoming/<h>/` in both photo buckets and the document bucket. Present in both the soft and the hard branch. Succeeds when there is nothing to delete.
       - Soft delete also removes `user_photos`, `photo_access_grants` (both directions) and `identity_documents` rows, clears `selfie_key` and `profile_image_keys`, and resets the privacy columns.
       - A daily sweep removes photo folders that no `user_photos` row refers to and that are older than 1 day. It logs counts first and has a dry-run switch.
-      - Tested for both a native and a Google account, including the Cognito user being gone.
+      - Tested for a native account, including the Cognito user being gone. Google-account deletion is checked in F1.3, after group B.
       - Integration test — after deletion, listing object versions for the prefix returns nothing.
     notes: "Implements S2 of account-deletion-data-wipe-prd.md."
 
@@ -537,9 +572,22 @@ stories:
     done: false
     depends_on: [16.F7.1]
     acceptance_criteria:
+      - This story writes the test and runs what it can against mocks in CI. The full run against dev happens right after group A's merge (the deploy only applies on merge); its result is recorded in `context.md`.
       - A gated integration test creates an owner, a friend with a grant, a friend without one, a requester and a stranger.
       - It walks every combination of the toggles and checks the deck, requests, friends, notifications, profile and gallery responses against the PRD table.
       - It downloads the returned URLs. A blurred response must decode to an image without detail above the blur size, and the same URL edited to a `clear_` path must return 403.
       - It repeats after unfriend, block and avatar activation.
       - `context.md` and `architecture.md` updated.
     notes: "Gate for calling the phase done."
+
+  - id: 16.F7.3
+    title: Remove the legacy photo upload paths (LATER)
+    agent: backenddeveloper
+    done: false
+    deferred: true  # LATER: only after frontend phase 18 is released and old builds are gone. Does not block phase completion.
+    depends_on: [16.F7.2]
+    acceptance_criteria:
+      - Legacy `POST /v1/profile/photos` (presigned PUT) is removed, and `PATCH /v1/profile/me` ignores `profile_image_keys`.
+      - Columns `photo_url` and `profile_image_keys` are dropped in a migration with rollback, after checking no code reads them.
+      - `docs/architecture/api-phase-16.md` marks them removed.
+    notes: "Kept separate so the released app keeps working while phase 18 is built."
