@@ -125,9 +125,9 @@ context_summary: |
   **External prerequisites the owner must provide.**
     | Needed for | Item |
     |---|---|
-    | F1.2 | Google Cloud project, OAuth consent screen, Web client id + secret |
+    | F1.2 | Google Cloud project, OAuth consent screen, Web client id + secret (stored 2026-12-13 as `knotify/<env>/google-oauth`) |
     | F4.1 | A domain the owner controls |
-    | F6.1 | YouTube Data API key; a reviewed list of Kashmiri channels |
+    | F6.1 | YouTube Data API key (stored 2026-12-13); ticks on the channel list in `questions/reels-channels.md` |
     | F6.3 | Public Instagram reel links chosen by the owner (no Meta account needed) |
     Secrets go into Secrets Manager by hand. Never into tfvars or git.
 
@@ -452,20 +452,25 @@ stories:
   # ─── F6: REELS ────────────────────────────────────────────────────────────
 
   - id: 16.F6.1
-    title: YouTube Shorts ingestion from an approved channel list
+    title: YouTube Shorts ingestion from a channel table managed without deploys
     agent: backenddeveloper
     done: false
     depends_on: [16.F5.2]
     acceptance_criteria:
       - DynamoDB table `Reels`, PK `feed` (`kashmir`), SK `<source>#<external_id>`. TTL 14 days for YouTube items, well inside YouTube's 30-day storage limit.
       - Lambda `reels_ingest` on a schedule, default every 3 hours. API key from Secrets Manager.
-      - `reel_sources.json` holds the approved channels. The owner reviews the initial list of about 30–50 (news, travel, food, culture, creators).
+      - DynamoDB table `ReelChannels` holds the channels — `channel_id` (PK), `handle`, `name`, `category`, `status` (`active` | `disabled` | `candidate` | `rejected`), `added_at`, `added_by`, `last_ingested_at`, `last_error`. The ingest job reads it on every run, so adding or removing a channel needs no app build and no backend deploy.
+      - Script `scripts/manage_channels.py` with `add @handle --category <c>`, `disable`, `enable`, `remove`, `list [--status]`, `approve @handle`, `reject @handle` and `import <file>`. `add` resolves the handle to a channel id with `channels.list?forHandle=` (1 unit) and refuses unknown handles and duplicates. Every change is logged with who made it.
+      - Initial import from `C:\Users\syede\Claude-Master\questions\reel_channels_seed.json`: 100 Kashmir channels researched 2026-12-13, in 8 categories. Only rows the owner ticked in `questions/reels-channels.md` are imported as `active`.
+      - `scripts/run_reels_ingest.py` (or a documented `aws lambda invoke`) runs ingestion on demand, so a newly added channel can appear within minutes instead of waiting for the next scheduled run.
+      - Categories are free text, so new genres later are only new rows.
       - Per channel, read the Shorts-only playlist (`UUSH` + channel id without `UC`; confirmed working 2026-12-11 but undocumented). If it fails, read the normal uploads playlist and keep videos of 180 s or less whose `/shorts/<id>` address does not redirect to `/watch`.
       - `videos.list` in batches of 50 drops anything private, not embeddable, age-restricted, made for kids or blocked in India. Every stored video is rechecked daily and removed when it no longer qualifies.
       - Stores id, title, channel name, channel URL, published time, duration. No view counts.
-      - Keyword search (`kashmir`, `kashmiri`, …; max 40 searches a day, strict safe search) only produces a report of NEW CHANNELS to consider. Its videos are never published directly. Kashmir is a conflict topic, and unreviewed search results could put violent or political clips in a matrimonial app.
-      - Estimated quota — about 500 of 10,000 units a day for 50 channels. An alarm fires at 70 %.
-    notes: "Blocked on the API key and the reviewed channel list."
+      - Discovery — a daily job runs keyword searches from a configurable list (`kashmiri comedy`, `srinagar food`, …; max 40 searches a day, strict safe search). Channels not yet in `ReelChannels` are written there with status `candidate`, plus subscriber count, number of recent Shorts and sample titles. A candidate goes live only after `manage_channels approve`. Discovered videos are never published directly: Kashmir is a conflict topic, and unreviewed search results could put violent or political clips in a matrimonial app. `rejected` channels are never suggested again.
+      - `manage_channels list --status candidate` shows the pending suggestions, newest first.
+      - Estimated quota — about 800 of 10,000 units a day for 100 channels, plus discovery. An alarm fires at 70 %.
+    notes: "API key stored 2026-12-13 (`knotify/dev/youtube-api-key`). Waiting only on the owner ticking the channel list. The app never searches YouTube or holds a channel list; it only calls `GET /v1/reels`."
 
   - id: 16.F6.2
     title: GET /v1/reels
