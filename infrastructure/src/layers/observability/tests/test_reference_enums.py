@@ -127,6 +127,8 @@ class TestModulePublicApi(unittest.TestCase):
             "ALLOWED_MARITAL_STATUSES",
             "ALLOWED_PROFESSIONAL_CATEGORIES",
             "ALLOWED_COUNTRIES",
+            "ALLOWED_AVATAR_KEYS_MALE",
+            "ALLOWED_AVATAR_KEYS_FEMALE",
             "EDUCATION_LEVEL_ORDINALS",
         }
         for name in expected:
@@ -134,6 +136,24 @@ class TestModulePublicApi(unittest.TestCase):
                 hasattr(reference_enums, name),
                 msg=f"reference_enums missing {name!r}",
             )
+
+
+class TestAvatarKeys(unittest.TestCase):
+    """Story 16.F2.1: avatar keys match frontend story 18.F2.1."""
+
+    def test_male_keys_are_male1_to_male17(self):
+        from knotify_obs.reference_enums import ALLOWED_AVATAR_KEYS_MALE
+
+        self.assertIsInstance(ALLOWED_AVATAR_KEYS_MALE, frozenset)
+        self.assertEqual(ALLOWED_AVATAR_KEYS_MALE, {f"male{i}" for i in range(1, 18)})
+
+    def test_female_keys_are_female1_to_female12(self):
+        from knotify_obs.reference_enums import ALLOWED_AVATAR_KEYS_FEMALE
+
+        self.assertIsInstance(ALLOWED_AVATAR_KEYS_FEMALE, frozenset)
+        self.assertEqual(
+            ALLOWED_AVATAR_KEYS_FEMALE, {f"female{i}" for i in range(1, 13)}
+        )
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 phase: 16
 title: Major features — Google sign-in, real photos with blur/avatar privacy, ID documents, email sender, news, reels
-last_updated: 2026-12-13 (created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
+last_updated: 2026-12-13 (16.F2.1 schema migration 0026 shipped; created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
 
 context_summary: |
   Phase 16 is the backend counterpart to `knotify-frontend` phase 18. Source of
@@ -290,7 +290,7 @@ stories:
   - id: 16.F2.1
     title: Schema — user_photos, photo_access_grants and privacy columns
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 245
     depends_on: []
     acceptance_criteria:

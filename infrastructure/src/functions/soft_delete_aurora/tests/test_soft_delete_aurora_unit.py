@@ -129,6 +129,23 @@ def test_given_fresh_user_when_handler_called_then_update_sets_all_pii_columns_n
     )
 
 
+def test_given_handler_when_update_runs_then_avatar_active_is_cleared_with_avatar(
+    mock_conn,
+):
+    """
+    Story 16.F2.1: the users CHECK forbids avatar_active without an avatar, so
+    the UPDATE that nulls chosen_profile_avatar must also clear avatar_active.
+    """
+    from soft_delete_aurora import handler
+
+    _, mock_cursor = mock_conn
+    handler.handler(_make_event(), None)
+
+    sql = " ".join(mock_cursor.execute.call_args[0][0].lower().split())
+    assert "avatar_active = false" in sql, "UPDATE must set avatar_active = false"
+
+
+
 # ---------------------------------------------------------------------------
 # Test B/C/D: happy path — fresh user returns rows_affected=1
 # ---------------------------------------------------------------------------

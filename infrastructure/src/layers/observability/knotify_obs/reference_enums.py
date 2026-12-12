@@ -15,6 +15,8 @@ Sources (all under knotify-frontend/src/config/):
   ALLOWED_EDUCATION_LEVELS       ← options/educationLevel.json
   ALLOWED_MARITAL_STATUSES       ← options/maritalStatus.json
   ALLOWED_PROFESSIONAL_CATEGORIES← options/professionalCategory.json
+  ALLOWED_AVATAR_KEYS_MALE       ← male1..male17 (frontend story 18.F2.1)
+  ALLOWED_AVATAR_KEYS_FEMALE     ← female1..female12 (frontend story 18.F2.1)
   ALLOWED_COUNTRIES              ← countries.ts (iso2 field, extracted via
                                    regex `iso2: '([A-Z]{2})'`; 195 codes as of
                                    2026-11-28)
@@ -154,6 +156,10 @@ ALLOWED_COUNTRIES: frozenset = frozenset({
     "XK", "YE", "ZA", "ZM", "ZW",
 })
 
+ALLOWED_AVATAR_KEYS_MALE: frozenset = frozenset(f"male{i}" for i in range(1, 18))
+
+ALLOWED_AVATAR_KEYS_FEMALE: frozenset = frozenset(f"female{i}" for i in range(1, 13))
+
 __all__ = [
     "ALLOWED_RELIGIONS",
     "ALLOWED_SECTS",
@@ -162,5 +168,7 @@ __all__ = [
     "ALLOWED_MARITAL_STATUSES",
     "ALLOWED_PROFESSIONAL_CATEGORIES",
     "ALLOWED_COUNTRIES",
+    "ALLOWED_AVATAR_KEYS_MALE",
+    "ALLOWED_AVATAR_KEYS_FEMALE",
     "EDUCATION_LEVEL_ORDINALS",
 ]
