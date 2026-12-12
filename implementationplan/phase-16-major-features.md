@@ -1,0 +1,540 @@
+phase: 16
+title: Major features — Google sign-in, real photos with blur/avatar privacy, ID documents, email sender, news, reels
+last_updated: 2026-12-12 (created 2026-12-11 from questions/Final-Large-Phase.txt; 2026-12-12 hand-picked Instagram reels, WebP rules; not started)
+
+context_summary: |
+  Phase 16 is the backend counterpart to `knotify-frontend` phase 18. Source of
+  requirements: `C:\Users\syede\Claude-Master\questions\Final-Large-Phase.txt`.
+  Group numbers match across both PRDs (F1 here = F1 there):
+
+    F1. Google sign-up and login (requirement 1)
+    F2. Real photos: processing, blur, avatars, visibility rules (requirement 2)
+    F3. Identity document upload (requirement 3)
+    F4. Own email sender through SES (requirement 4) — BLOCKED on buying a domain
+    F5. News: Kashmir + International (requirement 5)
+    F6. Reels: YouTube Shorts + hand-picked Instagram reels; automatic Instagram later (requirement 5)
+    F7. Account deletion coverage and end-to-end verification
+
+  Absorbs `questions/image-upload-pipeline-prd.md` (all of it) and story S2 of
+  `questions/account-deletion-data-wipe-prd.md`. The rest of that second PRD
+  (allowlist wipe of old profile columns) stays a separate piece of work.
+
+  **Execution order.** F1 → F2 → F3 → F5 → F6 → F4 → F7, strictly serial. Each
+  backend group lands before the matching frontend group. F4 moves to whenever
+  the domain exists and blocks nothing else.
+
+  **Facts verified on 2026-12-11 (dev account, repo, live feeds, official docs).**
+    - Dev DB is Supabase (`use_supabase = true`). Lambdas are python3.14 arm64,
+      not VPC-attached. Next free migration number: 0026.
+    - Cognito pool `knotify-dev-user-pool`: no identity provider, no domain,
+      default email sender, feature plan PLUS (advanced security in AUDIT).
+    - SES: sandbox, zero identities. Route 53: zero hosted zones.
+    - Photo buckets hold 7 objects (2 test users). Versioning is ON, so a plain
+      delete leaves the old version readable to anyone with bucket access.
+    - `sign_photo_url` reads the signing key from Secrets Manager on EVERY call.
+
+  **Three existing behaviours that would break this phase if ignored.**
+    1. Cognito admin calls use `Username=user_id` (the sub):
+       `profile/handler.py:797`, `cognito_user_state/handler.py:110,142`. For a
+       Google user the Cognito username is `Google_<id>`, so these calls fail.
+       Effect: `custom:profile_complete` is never written and the user is sent
+       back to onboarding forever; account deletion also fails. Fixed in F1.1.
+    2. `cognito_post_confirmation` copies given_name/family_name into
+       `users.first_name/last_name`, which are write-once. A Google display name
+       would therefore lock the user out of entering their real name on Page 6
+       (400 immutable_field). Fixed in F1.2 (names are never mapped).
+    3. `deck_view` refreshes every 15 minutes. Photo privacy read from it would
+       show clear photos for up to 15 minutes after a user hides them. F2
+       therefore reads every privacy field live from `users`.
+
+  **Naming of the three toggles** (the requirement asked for proper names; all
+  are stored positively so `false` is always the private state):
+
+    | Requirement | Column                        | Default | Meaning when TRUE |
+    |-------------|-------------------------------|---------|-------------------|
+    | toggle 1    | users.public_photos_visible   | FALSE   | everyone sees clear photos |
+    | toggle 2    | users.friends_photos_visible  | FALSE   | all friends see clear photos |
+    | toggle 3    | users.avatar_active           | FALSE   | avatar replaces photos everywhere |
+    | chat toggle | row in photo_access_grants    | no row  | one named friend sees clear photos |
+
+  **Visibility rules (single source of truth, implemented once in F2.6).**
+  Each surface has a fixed tier. The tier never depends on what the client sends.
+
+    | Surface | Tier |
+    |---------|------|
+    | Deck, search, username lookup, bookmarks, blocked list | PUBLIC, even if the viewer is a friend |
+    | Friend requests, either direction, and the profile opened from one | PUBLIC, never a gallery |
+    | Friends list, message list, chat room header, friend profile | FRIEND |
+    | Bell notifications | FRIEND if currently friends, otherwise PUBLIC |
+    | Own profile | SELF: own clear photos always |
+
+  Resolution for PUBLIC and FRIEND, first match wins:
+    1. avatar_active AND chosen_profile_avatar set → `avatar`
+    2. no ready photo                              → `default` (client shows Male1 / Female3)
+    3. tier PUBLIC: clear if public_photos_visible, else blurred
+    4. tier FRIEND: clear if public_photos_visible OR friends_photos_visible
+                    OR a grant owner→viewer exists, else blurred
+  `gallery` is returned only when tier = FRIEND and the result is a CLEAR photo.
+  In every other case the key is absent from the response, not empty.
+
+  **Why blurring is safe.** The blurred file is a separate image, made by
+  shrinking the photo to 24 px before enlarging it, so the detail no longer
+  exists in it. A non-entitled viewer only ever receives a signed URL for the
+  blurred file. A CloudFront signature covers one exact path, so it cannot be
+  edited into a URL for the clear file.
+
+  **Known limit, to be stated honestly in the UI copy.** Hiding photos stops new
+  access. A signed URL already issued stays valid for up to 1 hour, and nothing
+  can recall a picture someone has already seen or captured.
+
+  **Avatar vs photos (resolves a contradiction in the requirements).** The
+  registration text says the two are exclusive; the gallery text describes a user
+  who has both and switches. Both hold, at different times:
+    - Registration: exclusive. Choosing an avatar deletes uploaded photos;
+      uploading a photo clears the avatar.
+    - After registration: an avatar user may add photos and flips between them
+      with `avatar_active`.
+  Invariant, enforced by a DB CHECK: `avatar_active` implies an avatar is chosen
+  and both visibility toggles are FALSE. Activating the avatar also deletes all
+  per-friend grants ("blurred for all friends").
+
+  **Main profile picture folder.** As requested, the chosen picture also lives in
+  a third folder, `MainProfilePic/`. The database (`user_photos.is_main`) decides
+  which photo is the main one; the folder is a copy that follows it.
+
+  **Image formats (requirement: all images compressed and WebP).** Every photo a
+  user uploads, at registration or in profile edit, is shrunk on the phone, then
+  turned by the server into compressed WebP files; the uploaded original is
+  deleted. Only two uploads are kept in their original format, by design: the
+  selfie (JPEG, never shown to anyone) and the identity document (PDF or JPEG,
+  never shown to anyone). Avatars ship inside the app as WebP. Chat has no image
+  messages today.
+
+  **S3 layout (per-sex buckets, unchanged).** `<h>` = sha256(user_id):
+    Incoming/<h>/<photo_id>.jpg                     raw upload, deleted after processing
+    <h>/ProfileImages/<photo_id>/clear_{thumb,card,full}.webp
+    <h>/ProfileImages/<photo_id>/blur_{thumb,card}.webp
+    <h>/MainProfilePic/<photo_id>/…                  same five files, main photo only
+    <h>/Selfie/<uuid>.jpg                           unchanged, never served
+
+  **Non-goals.** OCR and face matching on documents (later phase, per the
+  requirement). Sign in with Apple. Automated nudity/abuse moderation of photos
+  (see Open decisions). Serving adverts. An admin UI. Automatic Instagram
+  discovery (later phase, see F6.3).
+
+  **External prerequisites the owner must provide.**
+    | Needed for | Item |
+    |---|---|
+    | F1.2 | Google Cloud project, OAuth consent screen, Web client id + secret |
+    | F4.1 | A domain the owner controls |
+    | F6.1 | YouTube Data API key; a reviewed list of Kashmiri channels |
+    | F6.3 | Public Instagram reel links chosen by the owner (no Meta account needed) |
+    Secrets go into Secrets Manager by hand. Never into tfvars or git.
+
+  **Findings: email (requirement 4).**
+    - The sender seen today is Cognito's built-in one. Its cap is 50 emails per
+      AWS account per day, and AWS says it is below normal production volume. It
+      is fine for development only.
+    - Nothing needs to be hosted. "Our own email server" is SES with a verified
+      domain. SES costs $0.10–0.16 per 1,000 emails with no idle cost, plus the
+      domain (roughly $10–20 a year) and optionally Route 53 at $0.50 a month.
+      10,000 sign-ups a month is under $2.
+    - `knotify.com` is registered until 2028-07 and parked with a domain
+      reseller. `knotify.app` is registered until 2027-07 at GoDaddy; check
+      whether the owner already holds it.
+    - With Google sign-up, no verification code is sent, so this is NOT urgent.
+      It becomes required when email sign-up or password reset is offered.
+
+  **Findings: Cognito cost.** The pool is on the PLUS plan: $0.020 per monthly
+  user with no free tier. Essentials has 10,000 free users a month, then $0.015,
+  and still supports the custom access-token claims we use. F1.4 switches it.
+
+  **Findings: news feeds, tested 2026-12-10.**
+    - Kashmir, working and fresh: Greater Kashmir, Rising Kashmir, Kashmir Life,
+      Kashmir Reader, Kashmir Images, The Kashmir Monitor, Free Press Kashmir,
+      Kashmir Vision.
+    - Kashmir, returned 403 to the test client: Kashmir Observer, Daily
+      Excelsior, The Kashmiriyat, Brighter Kashmir, State Times. Retest from
+      Lambda. Do not disguise the client to get past a block.
+    - International, working and fresh: BBC, Al Jazeera, DW, Fox, CNBC, The
+      Guardian, France 24, NPR, Sky News, New York Times, TRT World, CBS, ABC.
+    - NOT available: CNN (feed still answers, but its newest item is from
+      2023-09), Reuters (no public feed), X/Twitter (no RSS).
+
+  **Findings: reels.**
+    - YouTube: official API, free. Default quota is 10,000 units a day plus 100
+      separate search calls. Reading a channel's playlist costs 1 unit.
+    - YouTube forbids anything drawn over the player, allows only one autoplaying
+      player, requires more than half of it on screen before autoplay, and API
+      data must be refreshed or deleted within 30 days.
+    - YouTube ADS: selling adverts on a screen showing YouTube content is
+      restricted unless the screen has enough independent value of its own, and
+      ads in or on the videos need written approval. Plan adverts for the NEWS
+      tabs first; get approval before placing any on Reels.
+    - Instagram has no public "reels by tag" feed. Hashtag search allows 30
+      hashtags per 7 days and needs App Review. Since 2026-06 embedding a known
+      public reel needs no token. Scraping breaks Meta's terms and is excluded.
+    - Login: the app cannot sign users into YouTube or Instagram inside the
+      player. Google blocks its login page in embedded web views. Ordinary public
+      Shorts play without login. The app offers "Open in YouTube / Instagram".
+
+  **Open decisions (defaults below apply unless the owner says otherwise).**
+    1. Email sign-up is hidden, not deleted (see frontend PRD). Apple requires a
+       second privacy-preserving login next to Google, so iOS will need it.
+    2. News refreshes hourly instead of every 6 hours. The cost difference is
+       cents, and "fresh" is the stated goal. One Terraform variable.
+    3. Users who register with photos never see toggle 3, as specified. To let
+       them pick an avatar later, only the frontend gallery needs to change.
+    4. Photos are not checked for nudity or abuse. Strongly recommended before a
+       public launch (Amazon Rekognition, about $1 per 1,000 images).
+    5. Publisher feeds may restrict commercial reuse. Check each publisher's
+       terms before adverts run beside their headlines.
+    6. ID documents: retention period after verification is undecided. F3 keeps
+       them until account deletion.
+
+stories:
+
+  # ─── F1: GOOGLE SIGN-UP AND LOGIN ─────────────────────────────────────────
+
+  - id: 16.F1.1
+    title: Resolve the Cognito username from the sub in every admin call
+    agent: backenddeveloper
+    done: false
+    depends_on: []
+    acceptance_criteria:
+      - New helper `resolve_cognito_username(user_pool_id, sub) -> str | None` in the `knotify_obs` layer, using `ListUsers` with `Filter='sub = "<sub>"'`. The sub is validated as a UUID before it enters the filter string.
+      - `_write_cognito_profile_complete` in `profile/handler.py` uses it instead of `Username=user_id`.
+      - Disable and delete in `cognito_user_state/handler.py` use it. A user that no longer exists is treated as already deleted (success).
+      - `src/scripts/backfill_cognito_gender.py` uses it too.
+      - IAM — `cognito-idp:ListUsers` on the user pool ARN only, added to the profile and cognito_user_state roles.
+      - `grep -rn "Username=user_id" infrastructure/src --include=*.py` finds nothing outside tests.
+      - Unit tests — native user, `Google_123` user, unknown sub, malformed sub.
+    notes: "Must land first. Without it every Google user loops in onboarding. A lookup was chosen over a new column because these calls are rare and the value is always correct."
+
+  - id: 16.F1.2
+    title: Google identity provider, Cognito domain and OAuth app client
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F1.1]
+    acceptance_criteria:
+      - `modules/cognito` gains `aws_cognito_user_pool_domain` (prefix domain `knotify-<env>`, variable) and `aws_cognito_identity_provider` for Google, scopes `openid email profile`.
+      - Attribute mapping contains ONLY `email`, `email_verified` and `username = sub`. It must not contain given_name, family_name, gender, birthdate or picture. A Terraform test asserts this exact set.
+      - Reason for the line above, recorded as a code comment — names are write-once in `users`, and Cognito rewrites mapped attributes at every login, which would overwrite the `gender` attribute our RLS claim is built from.
+      - The app client gains `supported_identity_providers = ["COGNITO", "Google"]`, authorization-code flow, scopes `openid email profile aws.cognito.signin.user.admin`, callback `knotify://callback/`, logout `knotify://signout/`. It stays a public client (PKCE, no secret). Existing SRP login keeps working.
+      - Google client id and secret are read from Secrets Manager secret `knotify/<env>/google-oauth`. The docs note that the provider resource also stores them in Terraform state.
+      - Everything is guarded by `enable_google_idp` (dev true, prod false until prod exists).
+      - `docs/GOOGLE_SIGN_IN.md` lists the exact Google Console steps, including the redirect URI `https://<domain>/oauth2/idpresponse`.
+      - Terraform outputs expose the Cognito domain for the frontend config.
+      - `terraform plan` shows the user pool updated in place, NOT replaced.
+    notes: "Blocked until the owner supplies the Google OAuth client. Google's consent screen will show the amazoncognito.com domain until a custom domain is added. If the prefix `knotify-dev` is taken, tell the owner the new redirect URI to enter in Google Cloud."
+
+  - id: 16.F1.3
+    title: Pre-sign-up trigger — safe account linking
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F1.2]
+    acceptance_criteria:
+      - New Lambda `cognito_pre_sign_up` wired as the pool's `pre_sign_up` trigger.
+      - `PreSignUp_ExternalProvider` — reject when Google's `email_verified` is not true.
+      - Google sign-up, and a CONFIRMED native user has the same email → `AdminLinkProviderForUser` (`ProviderAttributeName = Cognito_Subject`). The person keeps their existing sub, profile, friends and chats.
+      - Google sign-up, and only an UNCONFIRMED native user has the email → delete that unconfirmed user, then continue. Never link to it. Otherwise someone could register a victim's email in advance and keep password access after the victim signs in with Google.
+      - Native sign-up with an email that already belongs to a Google user → reject with the message code `EMAIL_USES_GOOGLE`.
+      - Email comparison is case-insensitive.
+      - First login after linking is known to fail once with "Already found an entry for username". The frontend retries once (18.F1.1). The exact error text is recorded in the handler docstring from a real run.
+      - `cognito_post_confirmation` — a new CloudWatch alarm on `db_insert_failed`. Today a failed insert is only logged, which leaves a login with no profile.
+      - `cognito_post_confirmation` ignores given_name/family_name/gender when the username is federated, as a second guard.
+      - Unit tests for every branch. One manual dev run for each of — new Google user, Google user with an existing email account, existing email user still logging in with a password.
+    notes: ""
+
+  - id: 16.F1.4
+    title: Move the user pool from the Plus plan to Essentials
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F1.3]
+    acceptance_criteria:
+      - `user_pool_tier = "ESSENTIALS"` and the advanced-security add-on is removed or OFF, for dev. Prod variable is set the same way.
+      - After apply, a fresh access token still carries `custom:profile_complete` and `custom:user_sex`.
+      - `architecture.md` records that compromised-credential detection was given up and how to turn it back on.
+    notes: "Saves $0.02 per monthly user. Small and independent; can be dropped if the owner wants Plus."
+
+  # ─── F2: REAL PHOTOS, BLUR AND AVATARS ────────────────────────────────────
+
+  - id: 16.F2.1
+    title: Schema — user_photos, photo_access_grants and privacy columns
+    agent: backenddeveloper
+    done: false
+    depends_on: []
+    acceptance_criteria:
+      - Migration 0026 plus rollback. `db-schema.json` updated.
+      - Table `user_photos` — `photo_id UUID PK`, `user_id UUID` (FK, ON DELETE CASCADE), `status TEXT` in (`pending`,`ready`), `is_main BOOLEAN DEFAULT false`, `created_at`. Partial unique index on `(user_id) WHERE is_main`. CHECK that a main photo is `ready`.
+      - Table `photo_access_grants` — `owner_id`, `viewer_id` (both FK, cascade), `created_at`, PK `(owner_id, viewer_id)`, CHECK owner ≠ viewer, index on `viewer_id`.
+      - `users` gains `public_photos_visible`, `friends_photos_visible`, `avatar_active`, each `BOOLEAN NOT NULL DEFAULT false`. The existing `chosen_profile_avatar` column stores the avatar key.
+      - CHECK `NOT avatar_active OR (chosen_profile_avatar IS NOT NULL AND NOT public_photos_visible AND NOT friends_photos_visible)`.
+      - Pre-existing `chosen_profile_avatar` values that are not valid keys are set to NULL in the migration.
+      - `soft_delete_aurora` sets `avatar_active = false` in the same UPDATE that nulls `chosen_profile_avatar`; without this the CHECK would make account deletion fail. A test covers deleting an avatar user.
+      - Grants follow migrations 0019/0020 — `app_user` gets the rights it needs; PostgREST roles get none.
+      - `reference_enums.py` gains `ALLOWED_AVATAR_KEYS_MALE` = male1…male17 and `ALLOWED_AVATAR_KEYS_FEMALE` = female1…female12, matching frontend story 18.F2.1.
+    notes: "`photo_url` and `profile_image_keys` stay in place, unused after F2.8, and are dropped in a later cleanup."
+
+  - id: 16.F2.2
+    title: Image layer and photo-bucket hardening
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F2.1]
+    acceptance_criteria:
+      - New Lambda layer with a pinned Pillow build for python3.14 arm64, built by a script like `layers/db/build.sh`. If no such wheel exists, fall back to a supported runtime for this one function and record it.
+      - Pure module `photo_variants.py` turns bytes into the five WebP files — clear thumb 200 px, card 800 px, full 1440 px; blur thumb 200 px, card 800 px. Longest side, never enlarged, quality about 80.
+      - The blur is made by shrinking to 24 px on the longest side, enlarging and smoothing. It is never a light blur of the full-size image.
+      - EXIF orientation is applied, then ALL metadata is removed. A test feeds a JPEG with GPS data and asserts no metadata in any output.
+      - Non-images, truncated files and images above 40 megapixels are rejected before full decode.
+      - Size budget, checked by tests on sample photos — thumb at most 25 KB, card at most 120 KB, full at most 300 KB. If a file is over budget, quality is lowered step by step, never below 60.
+      - Both photo buckets — `Incoming/` objects expire after 1 day (it is a top-level prefix because S3 lifecycle rules cannot match a middle path segment); noncurrent versions expire after 1 day; the 30-day STANDARD_IA transition is removed (small, frequently read files cost more there).
+      - The CloudFront bucket policy allows only `*/ProfileImages/*` and `*/MainProfilePic/*`. A test asserts that a signed URL for a `Selfie/` key returns 403.
+    notes: "Versioning made deletes non-final. The noncurrent rule is what makes 'removed from S3' true within a day."
+
+  - id: 16.F2.3
+    title: Photo endpoints — presign, complete, list, delete, set main
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F2.2]
+    acceptance_criteria:
+      - `POST /v1/profile/photos` creates a `pending` row and returns a presigned POST limited to `image/jpeg` and 10 MB by a signed `content-length-range` (the current presigned PUT cannot enforce size). Target `Incoming/<h>/<photo_id>.jpg`.
+      - `POST /v1/profile/photos/{photoId}/complete` processes synchronously — read, make variants, write them, delete the original, mark `ready`. Returns the photo with clear URLs. Idempotent. Bad image → 422 `invalid_image` and the row is removed.
+      - The first `ready` photo becomes main automatically.
+      - `GET /v1/profile/photos` lists own photos, main first, then by `created_at`.
+      - `DELETE /v1/profile/photos/{photoId}` removes the row and every object. If it was main, the oldest remaining photo becomes main. `DELETE /v1/profile/photos` removes all.
+      - `PUT /v1/profile/photos/{photoId}/main` copies the five files to `MainProfilePic/<photo_id>/`, then switches `is_main` in one transaction, then deletes the previous folder. Failure at any step leaves the old main photo working.
+      - At most 6 photos, enforced on the server under a lock on the `users` row, counting `pending` rows younger than 1 hour. Older pending rows are cleaned up. The 7th returns 409 `photo_limit_reached`.
+      - A photo id belonging to someone else returns 404.
+      - Presigning a photo does not touch the avatar. Completing one during registration (`profile_complete_verified = false`) clears `chosen_profile_avatar` and `avatar_active`.
+      - Lambda memory and timeout sized from a measured 10 MB image. Alarm on errors.
+      - Rule — apart from `Incoming/` (deleted within 1 day) and `Selfie/`, only `.webp` files exist in the photo buckets. Every stored object has `Content-Type: image/webp` and a long cache header. A test lists a test user's folder after upload and set-main and fails on any other file type.
+      - Tests — two parallel uploads at 5 photos give exactly one success; set-main interrupted between copy and commit; delete of the main photo.
+    notes: "Synchronous completion was chosen over an S3 event so the app gets a definite answer and needs no polling. The old selfie presign stays as it is. The same endpoints serve registration and profile edit, so both produce WebP."
+
+  - id: 16.F2.4
+    title: Photo privacy settings endpoint
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F2.3]
+    acceptance_criteria:
+      - `GET` and `PATCH /v1/profile/photo-settings` with `{ public_photos_visible, friends_photos_visible, avatar_key, avatar_active }`. All fields optional on PATCH, at least one required. The response is always the full resulting state.
+      - `avatar_key` must be in the allowed set for the caller's stored sex. No sex stored yet → 400 `sex_not_configured`.
+      - `avatar_active → true` requires an avatar, sets both visibility fields to false and deletes all the owner's grants, in one transaction.
+      - Setting either visibility field to true while the avatar is active → 409 `avatar_active`.
+      - During registration, setting `avatar_key` also activates it and deletes all uploaded photos. The DB commit comes first, then the S3 deletion; leftover objects are cleaned by F7.1.
+      - `PATCH /v1/profile/me` no longer accepts `chosen_profile_avatar`, `photo_url` or `profile_image_keys`. They are ignored, not rejected, so older builds do not crash.
+      - Table-driven tests cover every transition, including turning the avatar off with and without photos.
+    notes: ""
+
+  - id: 16.F2.5
+    title: Per-friend photo access
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F2.4]
+    acceptance_criteria:
+      - `PUT` and `DELETE /v1/friends/{userId}/photo-access` create or remove the caller's grant for that friend. Both idempotent. Not friends → 404.
+      - PUT while the caller's avatar is active → 409 `avatar_active`.
+      - `GET /v1/friends` rows gain `photos_shared_by_me` (boolean).
+      - Unfriending, blocking and account deletion remove grants in both directions, in the same transaction as the friendship row. Becoming friends again starts with no grant.
+      - Tests — a grant to friend A changes nothing for friend B; regranting after unfriend/refriend is required.
+    notes: "A grant only ever adds access. With 'visible to all friends' on, one friend cannot be singled out for blurring. The requirement did not ask for that."
+
+  - id: 16.F2.6
+    title: One visibility resolver and a cached URL signer
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F2.5]
+    acceptance_criteria:
+      - New module `knotify_obs/photo_visibility.py` with a pure function implementing the tables in this PRD's context_summary. No other file may decide whether a photo is clear.
+      - Output contract `display_photo` —
+          `{ "kind": "avatar", "avatar_key": "male3" }`
+          `{ "kind": "photo", "photo_id": "…", "blurred": true, "urls": { "thumb": "…", "card": "…" }, "expires_at": "…" }` (`full` is added only when clear)
+          `{ "kind": "default" }`
+        plus a top-level `gallery: [photo, …]` only when allowed.
+      - Unknown tier, missing data or any exception resolves to `default`. Never to a clear photo.
+      - Main-photo URLs point at `MainProfilePic/`; gallery URLs at `ProfileImages/`.
+      - A shared SQL fragment loads the needed fields live from `users` + `user_photos` + `photo_access_grants`. It never reads them from `deck_view`.
+      - `sign_photo_url` caches the parsed private key per cold start. A 20-card deck makes at most 1 Secrets Manager call per key. Signing time for 20 cards is measured and recorded.
+      - Exhaustive test over public × friends × grant × avatar × has-photo × tier, compared with a literal table written by hand in the test, not with a copy of the logic.
+    notes: "This is the story to review most carefully."
+
+  - id: 16.F2.7
+    title: Apply the resolver to every public-tier surface
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F2.6]
+    acceptance_criteria:
+      - `display_photo` is returned by `GET /v1/match/deck`, `POST /v1/match/search`, `GET /v1/bookmarks`, `GET /v1/blocks` and `GET /v1/profiles?username=`.
+      - `GET /v1/notifications` returns `actor_display_photo`, choosing the tier per actor in one batch query.
+      - The deck query always joins the live `users` row, not only when filters are set. Paging and ordering are unchanged (existing shuffle tests pass).
+      - `photo_url`, `chosen_profile_avatar` and raw S3 keys are no longer in these responses.
+      - Test — hide photos, then request the deck WITHOUT refreshing `deck_view`; the card is blurred.
+      - Deck p95 latency measured before and after; more than 150 ms added must be explained.
+    notes: "Requires the CloudFront signing variables and secret access on the match, bookmarks, blocks, notifications, friends and profile Lambdas."
+
+  - id: 16.F2.8
+    title: Apply the resolver to friends and profile views
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F2.7]
+    acceptance_criteria:
+      - `GET /v1/friends` returns `display_photo` at FRIEND tier.
+      - `GET /v1/profiles/{userId}` — view `full` uses FRIEND tier and may include `gallery`; views `request` and `deck` use PUBLIC tier and never include `gallery`.
+      - `GET /v1/profile/me` returns own `display_photo` at SELF tier and the settings from F2.4. Own photos are always clear to their owner.
+      - Two existing test users' old JPEG uploads are run through the same processing (WebP variants and blur) by a one-off script, and the old JPEG files and their versions are deleted. Alternatively they are removed, with the owner's approval. Selfies are left as they are.
+      - A contract test scans every endpoint's JSON for `ProfileImages/`, `Incoming/`, `Selfie/` or `clear_` strings when the viewer is not entitled, and fails if one appears.
+    notes: ""
+
+  # ─── F3: IDENTITY DOCUMENTS ───────────────────────────────────────────────
+
+  - id: 16.F3.1
+    title: Dedicated document bucket and table
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F2.8]
+    acceptance_criteria:
+      - Bucket `knotify-profile-validation-documents-<env>-<suffix>` (S3 names must be lower case). One bucket for both sexes.
+      - Key `<h>/Document/<document_id>.<pdf|jpg>`. One folder per user, matching the photo buckets.
+      - Encrypted with its own KMS key ($1 a month). All public access blocked, HTTPS only, NOT connected to CloudFront. Versioning on, noncurrent versions expire after 1 day. Uploads land in `Incoming/<h>/` and are moved to the final key on completion; `Incoming/` expires after 1 day.
+      - Migration — table `identity_documents` (`document_id`, `user_id` FK cascade, `s3_key`, `content_type`, `size_bytes`, `status` in `pending`/`uploaded`, `uploaded_at`).
+      - Only the uploads Lambda may write to the bucket. No API role can read document contents except the bytes needed for the check in F3.2.
+      - A Terraform test asserts the public-access block, the KMS key and that no CloudFront statement exists.
+    notes: "These are the most sensitive files in the system. Keep them apart from photos. Kept in their original format on purpose (not WebP): OCR in a later phase needs full detail."
+
+  - id: 16.F3.2
+    title: Document upload endpoints and the selfie gate
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F3.1]
+    acceptance_criteria:
+      - `POST /v1/profile/identity-document` returns a presigned POST for `application/pdf` or `image/jpeg`, 1 KB to 10 MB.
+      - `POST /v1/profile/identity-document/{id}/complete` checks size and the first bytes of the file against the declared type, moves it to its final key, marks it `uploaded` and deletes any earlier document of that user. Mismatch → 422 `invalid_document`.
+      - `GET /v1/profile/identity-document` returns only `{ status }`. No endpoint returns a URL or key.
+      - `POST /v1/profile/selfie` returns 409 `document_required` when no uploaded document exists. Controlled by `require_identity_document` (default false; switched on once frontend 18.F3.1 is released, so older builds are not stranded).
+      - Object keys and file names are never logged.
+      - Tests — renamed .exe as PDF is rejected; replacing a document removes the old one; another user's id returns 404.
+    notes: "OCR and face matching will read `identity_documents` and `users.selfie_key` in a later phase."
+
+  # ─── F5: NEWS ─────────────────────────────────────────────────────────────
+
+  - id: 16.F5.1
+    title: News table and hourly feed ingestion
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F3.2]
+    acceptance_criteria:
+      - DynamoDB table `NewsArticles`, on-demand. PK `category` (`kashmir` | `international`), SK `<published_at>#<hash of url>`, TTL 7 days.
+      - Lambda `news_ingest`, started by EventBridge on `news_refresh_rate` (default 1 hour). Not VPC-attached, because it needs internet access and no database.
+      - Feeds live in a reviewed file `news_feeds.json` (`name`, `url`, `category`, `enabled`), seeded with the working feeds from this PRD. Sources that returned 403 are included but disabled until they work from Lambda with an honest User-Agent.
+      - Takes the 10 newest items of each feed. Stores title, plain-text snippet (max 200 characters), source name, article URL, image URL, published time. Never the full article.
+      - Image order — feed media tag, enclosure, first image in the description, then the article page's `og:image` (fetched once per new article). About half the Kashmir feeds carry no image.
+      - Safety — https only, private and link-local addresses refused including after redirects, 5 s timeout, 2 MB limit, XML parser with external entities disabled, HTML removed from all text.
+      - Future dates are clamped to now. Items older than 7 days are skipped. The same URL is stored once.
+      - One broken feed never stops the others. A metric per feed, and an alarm when a feed yields nothing for 24 hours. CNN's silent death since 2023 is the reason.
+      - Tests use saved feed files, including malformed XML, missing dates and missing images.
+    notes: "One scheduled Lambda and one table. No Glue, no queue; about 250 items an hour does not need them."
+
+  - id: 16.F5.2
+    title: GET /v1/news
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F5.1]
+    acceptance_criteria:
+      - `GET /v1/news?category=&seed=&cursor=&limit=` (limit 1–30, default 20), behind the JWT authorizer.
+      - Returns `{ articles: [{ id, title, snippet, source, image_url, url, published_at }], next_cursor }`.
+      - Fresh and randomised — articles are grouped by age (under 6 h, 6–24 h, 24–48 h), shuffled within each group by the seed, and no two neighbours share a source where avoidable.
+      - The same seed gives a stable order across pages. A new seed gives a new order. New articles arriving mid-scroll never cause repeats (the snapshot time is inside the cursor).
+      - Fewer than 20 articles in 48 h → extends to 7 days.
+      - The result is cached in Lambda memory for 5 minutes per category.
+    notes: ""
+
+  # ─── F6: REELS ────────────────────────────────────────────────────────────
+
+  - id: 16.F6.1
+    title: YouTube Shorts ingestion from an approved channel list
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F5.2]
+    acceptance_criteria:
+      - DynamoDB table `Reels`, PK `feed` (`kashmir`), SK `<source>#<external_id>`. TTL 14 days for YouTube items, well inside YouTube's 30-day storage limit.
+      - Lambda `reels_ingest` on a schedule, default every 3 hours. API key from Secrets Manager.
+      - `reel_sources.json` holds the approved channels. The owner reviews the initial list of about 30–50 (news, travel, food, culture, creators).
+      - Per channel, read the Shorts-only playlist (`UUSH` + channel id without `UC`; confirmed working 2026-12-11 but undocumented). If it fails, read the normal uploads playlist and keep videos of 180 s or less whose `/shorts/<id>` address does not redirect to `/watch`.
+      - `videos.list` in batches of 50 drops anything private, not embeddable, age-restricted, made for kids or blocked in India. Every stored video is rechecked daily and removed when it no longer qualifies.
+      - Stores id, title, channel name, channel URL, published time, duration. No view counts.
+      - Keyword search (`kashmir`, `kashmiri`, …; max 40 searches a day, strict safe search) only produces a report of NEW CHANNELS to consider. Its videos are never published directly. Kashmir is a conflict topic, and unreviewed search results could put violent or political clips in a matrimonial app.
+      - Estimated quota — about 500 of 10,000 units a day for 50 channels. An alarm fires at 70 %.
+    notes: "Blocked on the API key and the reviewed channel list."
+
+  - id: 16.F6.2
+    title: GET /v1/reels
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F6.1]
+    acceptance_criteria:
+      - `GET /v1/reels?seed=&cursor=&limit=` (default 10, max 20), JWT required. Same seeded paging rules as F5.2; newer items weighted first and channels spread out.
+      - Item — `{ id, source: "youtube"|"instagram", external_id, permalink, title, author_name, author_url, published_at }`.
+      - `enabled_sources` is a Terraform variable, so a source can be switched off without an app release.
+    notes: "Seen-tracking is done on the device (18.F6.2). No per-user table is needed."
+
+  - id: 16.F6.3
+    title: Hand-picked Instagram reels
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F6.2]
+    acceptance_criteria:
+      - Script `scripts/add_reel.py <instagram reel link> [--remove]` validates the link through Meta's tokenless oEmbed endpoint and writes it straight into the `Reels` table (`source = instagram`). New reels appear in the app within minutes, with no code release.
+      - Accepts only public `instagram.com/reel/<id>` and `/p/<id>` links. Rejects duplicates, private, deleted and non-video posts with a clear message.
+      - Can add many links at once from a text file (one link per line) and prints a summary of added, skipped and rejected.
+      - The daily check from F6.1 also rechecks Instagram items through oEmbed and removes those that no longer work.
+      - Instagram items have no 14-day expiry (they are not YouTube API data); they stay until removed or broken.
+      - `GET /v1/reels` mixes them with YouTube Shorts by the same seeded rules, so neither source comes in long runs.
+      - No Meta account, token, scraping, unofficial API or downloaded video files.
+      - `docs/REELS.md` explains how to add and remove reels.
+    notes: "Automatic Instagram discovery (Meta developer app, business verification, App Review, Business Discovery, hashtag search) is NOT part of this phase. It is planned for a later phase once a business and a website exist."
+
+  # ─── F4: EMAIL SENDER (runs when the domain exists) ───────────────────────
+
+  - id: 16.F4.1
+    title: Send Cognito email from our own domain through SES
+    agent: backenddeveloper
+    done: false
+    depends_on: []
+    acceptance_criteria:
+      - New module `ses_sender`, created only when `email_domain` is set — domain identity, DKIM, custom MAIL FROM (SPF) and a DMARC record starting at `p=none`.
+      - DNS records are created in Route 53 if the zone is there, otherwise printed as outputs for the registrar.
+      - Cognito `email_configuration` switches to `DEVELOPER` with `Knotify <no-reply@<domain>>`. With no domain set it stays on the default sender.
+      - Verification and password-reset templates carry the Knotify name.
+      - Bounces and complaints are recorded, with alarms at 5 % and 0.1 %.
+      - `docs/EMAIL.md` covers buying the domain, leaving the SES sandbox (an AWS support request) and the cost table.
+      - Verified by real delivery to Gmail and Outlook inboxes with SPF, DKIM and DMARC passing.
+    notes: "Not urgent while sign-up is Google-only. Required before email sign-up or password reset is offered to the public."
+
+  # ─── F7: CLOSE-OUT ────────────────────────────────────────────────────────
+
+  - id: 16.F7.1
+    title: Account deletion covers every new file and row
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F3.2, 16.F2.8]
+    acceptance_criteria:
+      - New Step Functions step deletes every version of every object under `<h>/` and `Incoming/<h>/` in both photo buckets and the document bucket. Present in both the soft and the hard branch. Succeeds when there is nothing to delete.
+      - Soft delete also removes `user_photos`, `photo_access_grants` (both directions) and `identity_documents` rows, clears `selfie_key` and `profile_image_keys`, and resets the privacy columns.
+      - A daily sweep removes photo folders that no `user_photos` row refers to and that are older than 1 day. It logs counts first and has a dry-run switch.
+      - Tested for both a native and a Google account, including the Cognito user being gone.
+      - Integration test — after deletion, listing object versions for the prefix returns nothing.
+    notes: "Implements S2 of account-deletion-data-wipe-prd.md."
+
+  - id: 16.F7.2
+    title: End-to-end privacy test on dev
+    agent: backenddeveloper
+    done: false
+    depends_on: [16.F7.1]
+    acceptance_criteria:
+      - A gated integration test creates an owner, a friend with a grant, a friend without one, a requester and a stranger.
+      - It walks every combination of the toggles and checks the deck, requests, friends, notifications, profile and gallery responses against the PRD table.
+      - It downloads the returned URLs. A blurred response must decode to an image without detail above the blur size, and the same URL edited to a `clear_` path must return 403.
+      - It repeats after unfriend, block and avatar activation.
+      - `context.md` and `architecture.md` updated.
+    notes: "Gate for calling the phase done."

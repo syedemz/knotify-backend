@@ -67,19 +67,22 @@ phases:
   title: Observability consolidation
   file: implementationplan/phase-10-observability.md
   ready: false
-  done: false
+  done: true
+  skipped: true  # SKIPPED by owner decision 2026-12-13 - not implemented
 
 - phase: 11
   title: Pre-launch hardening
   file: implementationplan/phase-11-hardening.md
   ready: false
-  done: false
+  done: true
+  skipped: true  # SKIPPED by owner decision 2026-12-13 - not implemented
 
 - phase: 14
   title: Supabase alternative to Aurora RDS and private VPC (dev cost reduction; prod-capable)
   file: implementationplan/phase-14-supabase-alternative.md
-  ready: false
-  done: false
+  ready: true
+  done: true
+  # Completed: dev runs on Supabase (use_supabase = true; Aurora torn down 2026-11-08). Index corrected 2026-12-13.
 
   # Motivation: October 2026 AWS bill was $207, of which Aurora + VPC = ~$167 (81%).
 
@@ -109,3 +112,10 @@ phases:
   # contract-lock test (req #2), block cascade correctness + can-request preflight (req #3),
   # profile PATCH immutable-field enforcement (req #6), S3 upload infra end-to-end (req #7).
   # Spec: knotify-frontend/docs/superpowers/specs/2026-11-27-phase-17-core-features-design.md
+
+- phase: 16
+  title: Major features — Google sign-in, real photos with blur/avatar privacy, ID documents, email sender, news, reels
+  file: implementationplan/phase-16-major-features.md
+  ready: true
+  done: false
+  # Counterpart to knotify-frontend phase 18.
