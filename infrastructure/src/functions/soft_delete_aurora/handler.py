@@ -94,7 +94,11 @@ SET deleted_at             = NOW(),
     preference_vector      = NULL,
     username               = '[deleted-' || user_id::text || ']',
     first_name             = 'Deleted',
-    last_name              = 'User'
+    last_name              = 'User',
+    selfie_key             = NULL,
+    profile_image_keys     = '{}'::text[],
+    public_photos_visible  = false,
+    friends_photos_visible = false
 WHERE user_id = %s::uuid
   AND deleted_at IS NULL
 """
@@ -106,6 +110,13 @@ _DELETE_GRANTS_SQL = """
 DELETE FROM photo_access_grants
 WHERE owner_id = %s::uuid OR viewer_id = %s::uuid
 """
+
+# Photo and identity-document rows (story 16.F7.1). Both tables cascade from
+# users, but a soft delete keeps the users row for 30 days, so the rows (and the
+# file locations they hold) are removed here. The files themselves are removed
+# by the DeleteUserFiles step, which works from the user id alone.
+_DELETE_PHOTOS_SQL = "DELETE FROM user_photos WHERE user_id = %s::uuid"
+_DELETE_IDENTITY_DOCUMENTS_SQL = "DELETE FROM identity_documents WHERE user_id = %s::uuid"
 
 # Module-level connection cache — reused across warm invocations.
 _conn = None
@@ -155,6 +166,8 @@ def handler(event: dict, context: Any) -> dict:
         with knotify_db.rls_context(conn, user_id, ""):
             with conn.cursor() as cur:
                 cur.execute(_DELETE_GRANTS_SQL, (user_id, user_id))
+                cur.execute(_DELETE_PHOTOS_SQL, (user_id,))
+                cur.execute(_DELETE_IDENTITY_DOCUMENTS_SQL, (user_id,))
                 cur.execute(_SOFT_DELETE_SQL, (user_id,))
                 rows_affected = cur.rowcount
     except Exception:

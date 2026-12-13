@@ -172,6 +172,10 @@ package-all:
 	$(MAKE) package FUNC=reels_ingest
 	@echo "[package-all] Building reels_reader function ..."
 	$(MAKE) package FUNC=reels_reader
+	@echo "[package-all] Building delete_user_files function ..."
+	$(MAKE) package FUNC=delete_user_files
+	@echo "[package-all] Building orphan_photo_sweep function ..."
+	$(MAKE) package FUNC=orphan_photo_sweep
 	@echo "[package-all] Done — all artifacts in $(BUILD_DIR)/"
 
 # ---------------------------------------------------------------------------

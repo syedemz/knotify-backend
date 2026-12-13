@@ -1,0 +1,5 @@
+# delete_user_files Lambda runtime dependencies
+#
+# Only boto3 (provided by the Lambda runtime) and the standard library. The
+# shared s3_versions module is copied in at build time (shared_modules.txt).
+# No layers: no database access.

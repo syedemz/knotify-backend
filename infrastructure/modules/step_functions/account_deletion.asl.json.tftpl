@@ -90,6 +90,27 @@
           }
         },
         {
+          "StartAt": "DeleteUserFiles",
+          "States": {
+            "DeleteUserFiles": {
+              "Type": "Task",
+              "Resource": "${delete_user_files_arn}",
+              "Parameters": {
+                "user_id.$": "$.user_id"
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "IntervalSeconds": 5,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2
+                }
+              ],
+              "End": true
+            }
+          }
+        },
+        {
           "StartAt": "AnonymizeChatMessages",
           "States": {
             "AnonymizeChatMessages": {
@@ -225,6 +246,27 @@
               "Parameters": {
                 "user_id.$": "$.user_id"
               },
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "DeleteUserFilesForPurge",
+          "States": {
+            "DeleteUserFilesForPurge": {
+              "Type": "Task",
+              "Resource": "${delete_user_files_arn}",
+              "Parameters": {
+                "user_id.$": "$.user_id"
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "IntervalSeconds": 5,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2
+                }
+              ],
               "End": true
             }
           }

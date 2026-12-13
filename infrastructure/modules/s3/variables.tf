@@ -14,3 +14,9 @@ variable "private_route_table_ids" {
   type        = list(string)
   default     = []
 }
+
+variable "identity_documents_bucket_arn" {
+  description = "ARN of the identity-document bucket (story 16.F7.1). When set, the S3 gateway endpoint policy also allows the object and list actions VPC-attached Lambdas use on that bucket. Empty (the default) leaves the endpoint at the two photo buckets and the state bucket. Pass module.identity_documents.bucket_arn."
+  type        = string
+  default     = ""
+}

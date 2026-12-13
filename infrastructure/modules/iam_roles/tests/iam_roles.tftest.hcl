@@ -2778,3 +2778,171 @@ run "role_arns_output_contains_reels_ingest" {
     error_message = "role_arns[reels_ingest] must be wired to aws_iam_role.reels_ingest.arn"
   }
 }
+
+# ---------------------------------------------------------------------------
+# delete_user_files and orphan_photo_sweep roles — story 16.F7.1
+# ---------------------------------------------------------------------------
+
+run "delete_user_files_can_list_and_delete_versions_on_exactly_three_buckets" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_photo_bucket_arn         = "arn:aws:s3:::knotify-photos-male-test-aaaa1111"
+    female_photo_bucket_arn       = "arn:aws:s3:::knotify-photos-female-test-bbbb2222"
+    identity_documents_bucket_arn = "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.delete_user_files_s3.statement) == 2
+      && one([for s in data.aws_iam_policy_document.delete_user_files_s3.statement : s if s.sid == "ListVersionsOfUserFileBuckets"]).actions == toset(["s3:ListBucketVersions"])
+      && one([for s in data.aws_iam_policy_document.delete_user_files_s3.statement : s if s.sid == "ListVersionsOfUserFileBuckets"]).resources == toset([
+        "arn:aws:s3:::knotify-photos-male-test-aaaa1111",
+        "arn:aws:s3:::knotify-photos-female-test-bbbb2222",
+        "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333",
+      ])
+      && one([for s in data.aws_iam_policy_document.delete_user_files_s3.statement : s if s.sid == "DeleteVersionsOfUserFiles"]).actions == toset(["s3:DeleteObjectVersion"])
+      && one([for s in data.aws_iam_policy_document.delete_user_files_s3.statement : s if s.sid == "DeleteVersionsOfUserFiles"]).resources == toset([
+        "arn:aws:s3:::knotify-photos-male-test-aaaa1111/*",
+        "arn:aws:s3:::knotify-photos-female-test-bbbb2222/*",
+        "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333/*",
+      ])
+    )
+    error_message = "delete_user_files may only ListBucketVersions on the three buckets and DeleteObjectVersion on their objects"
+  }
+}
+
+run "delete_user_files_cannot_get_or_put_objects_on_the_document_bucket" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_photo_bucket_arn         = "arn:aws:s3:::knotify-photos-male-test-aaaa1111"
+    female_photo_bucket_arn       = "arn:aws:s3:::knotify-photos-female-test-bbbb2222"
+    identity_documents_bucket_arn = "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333"
+  }
+
+  # The document bucket's own policy denies GetObject, GetObjectVersion and
+  # PutObject to everyone except uploads-writer. This test proves the role does
+  # not even ask for them, so the deny is never what stands between the role
+  # and a document, and that no statement uses a wildcard action or resource.
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.delete_user_files_s3.statement :
+      alltrue([
+        for a in s.actions :
+        !contains(["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:*", "*", "kms:Decrypt"], a)
+      ])
+    ])
+    error_message = "delete_user_files must not be able to GetObject, GetObjectVersion or PutObject on the document bucket"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.delete_user_files_s3.statement :
+      alltrue([for r in s.resources : r != "*"])
+    ])
+    error_message = "delete_user_files must not use a wildcard resource"
+  }
+
+  assert {
+    condition     = length(data.aws_iam_policy_document.delete_user_files_s3.statement) == 2
+    error_message = "delete_user_files must have no other S3 statement (for example a read statement on the document bucket)"
+  }
+}
+
+run "delete_user_files_runs_outside_the_vpc" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.delete_user_files_basic_execution.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+    error_message = "delete_user_files runs outside the VPC with the basic execution policy"
+  }
+}
+
+run "orphan_photo_sweep_touches_only_the_two_photo_buckets" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_photo_bucket_arn         = "arn:aws:s3:::knotify-photos-male-test-aaaa1111"
+    female_photo_bucket_arn       = "arn:aws:s3:::knotify-photos-female-test-bbbb2222"
+    identity_documents_bucket_arn = "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.orphan_photo_sweep_s3.statement) == 2
+      && alltrue([
+        for s in data.aws_iam_policy_document.orphan_photo_sweep_s3.statement :
+        alltrue([for r in s.resources : !strcontains(r, "documents")])
+      ])
+      && one([for s in data.aws_iam_policy_document.orphan_photo_sweep_s3.statement : s if s.sid == "DeleteVersionsOfOrphanPhotos"]).resources == toset([
+        "arn:aws:s3:::knotify-photos-male-test-aaaa1111/*",
+        "arn:aws:s3:::knotify-photos-female-test-bbbb2222/*",
+      ])
+      && one([for s in data.aws_iam_policy_document.orphan_photo_sweep_s3.statement : s if s.sid == "ListVersionsOfPhotoBuckets"]).actions == toset(["s3:ListBucketVersions"])
+    )
+    error_message = "orphan_photo_sweep may only list versions and delete versions on the two photo buckets, never the document bucket"
+  }
+}
+
+run "orphan_photo_sweep_reads_only_the_app_user_credential_and_has_vpc_access" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition = (
+      aws_iam_role_policy_attachment.orphan_photo_sweep_vpc_access.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      && one(data.aws_iam_policy_document.orphan_photo_sweep_app_user_credential.statement).actions == toset(["secretsmanager:GetSecretValue"])
+      && one(data.aws_iam_policy_document.orphan_photo_sweep_app_user_credential.statement).resources == toset(["arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify-test-app-user-credential-*"])
+    )
+    error_message = "orphan_photo_sweep needs VPC access and GetSecretValue on the app_user credential only"
+  }
+}
+
+run "role_arns_output_contains_the_file_deletion_roles" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.delete_user_files
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-delete-user-files"
+    }
+    override_during = plan
+  }
+
+  override_resource {
+    target = aws_iam_role.orphan_photo_sweep
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-orphan-photo-sweep"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition = (
+      output.role_arns["delete_user_files"] == "arn:aws:iam::123456789012:role/knotify-test-delete-user-files"
+      && output.role_arns["orphan_photo_sweep"] == "arn:aws:iam::123456789012:role/knotify-test-orphan-photo-sweep"
+    )
+    error_message = "role_arns must expose delete_user_files and orphan_photo_sweep"
+  }
+}

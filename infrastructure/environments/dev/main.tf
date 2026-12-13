@@ -257,6 +257,7 @@ module "iam_roles" {
     module.deactivate_chat_rooms.lambda_arn,
     module.soft_delete_aurora.lambda_arn,
     module.delete_dynamodb_personal_data.lambda_arn,
+    module.delete_user_files.lambda_arn,
     module.anonymize_chat_messages.lambda_arn,
     module.hard_delete_user_chat_messages.lambda_arn,
     module.hard_purge.lambda_arn,
@@ -1737,6 +1738,50 @@ module "hard_delete_user_chat_messages" {
 }
 
 # ---------------------------------------------------------------------------
+# delete_user_files Lambda - story 16.F7.1
+#
+# Deletes every version of the user's files (folders <h>/ and Incoming/<h>/) in
+# both photo buckets and the identity-document bucket. Called from both
+# branches of the account-deletion state machine.
+# Placement: OUTSIDE the VPC - S3 only, no database.
+# ---------------------------------------------------------------------------
+
+module "delete_user_files" {
+  source = "../../modules/delete_user_files"
+
+  function_name        = "knotify-delete-user-files-${var.environment}"
+  filename             = "${path.module}/../../../build/delete_user_files.zip"
+  role_arn             = module.iam_roles.role_arns["delete_user_files"]
+  male_bucket_name     = module.s3.male_bucket_name
+  female_bucket_name   = module.s3.female_bucket_name
+  document_bucket_name = module.identity_documents.bucket_name
+}
+
+# ---------------------------------------------------------------------------
+# orphan_photo_sweep Lambda - story 16.F7.1
+#
+# Daily sweep of photo folders that no user_photos row refers to and that are
+# older than a day. DRY RUN by default: it only logs counts until dry_run is set
+# to false here, after the owner has read a dry run's counts on this environment.
+# Placement: INSIDE the VPC when Aurora is used (reads user_photos).
+# ---------------------------------------------------------------------------
+
+module "orphan_photo_sweep" {
+  source = "../../modules/orphan_photo_sweep"
+
+  function_name      = "knotify-orphan-photo-sweep-${var.environment}"
+  filename           = "${path.module}/../../../build/orphan_photo_sweep.zip"
+  role_arn           = module.iam_roles.role_arns["orphan_photo_sweep"]
+  layers             = [module.db_layer.layer_arn, module.observability_layer.layer_arn]
+  db_secret_name     = "knotify-${var.environment}-app-user-credential"
+  db_env_vars        = local.db_env_vars
+  vpc_config         = local.db_vpc_config
+  male_bucket_name   = module.s3.male_bucket_name
+  female_bucket_name = module.s3.female_bucket_name
+  dry_run            = true
+}
+
+# ---------------------------------------------------------------------------
 # step_functions — account-deletion state machine — story 9.1
 #
 # STANDARD state machine orchestrating the full account-deletion workflow.
@@ -1754,6 +1799,7 @@ module "step_functions" {
     deactivate_chat_rooms      = module.deactivate_chat_rooms.lambda_arn
     soft_delete_aurora         = module.soft_delete_aurora.lambda_arn
     delete_dynamodb_personal   = module.delete_dynamodb_personal_data.lambda_arn
+    delete_user_files          = module.delete_user_files.lambda_arn
     anonymize_chat_messages    = module.anonymize_chat_messages.lambda_arn
     hard_purge_now             = module.hard_purge.lambda_arn
     hard_delete_user_chat_msgs = module.hard_delete_user_chat_messages.lambda_arn
@@ -1868,6 +1914,10 @@ module "s3" {
   # as not-equal-to-"" and instantiates the endpoint with vpc_id=null.
   vpc_id                  = var.use_supabase ? "" : one(module.networking[*].vpc_id)
   private_route_table_ids = var.use_supabase ? [] : one(module.networking[*].private_route_table_ids)
+
+  # Story 16.F7.1: let VPC-attached Lambdas reach the identity-document bucket
+  # through the gateway endpoint (no effect while use_supabase = true).
+  identity_documents_bucket_arn = module.identity_documents.bucket_arn
 }
 
 # ---------------------------------------------------------------------------

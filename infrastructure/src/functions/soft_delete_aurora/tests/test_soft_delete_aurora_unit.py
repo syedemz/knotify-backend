@@ -388,3 +388,52 @@ def test_given_db_error_during_update_when_handler_called_then_connection_is_rol
         handler.handler(_make_event(), None)
 
     mock_connection.rollback.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Story 16.F7.1: photo and document rows and the privacy columns
+# ---------------------------------------------------------------------------
+
+
+def _statements(mock_cursor) -> list[str]:
+    return [" ".join(c[0][0].lower().split()) for c in mock_cursor.execute.call_args_list]
+
+
+def test_given_handler_when_it_runs_then_photo_document_and_grant_rows_are_deleted_before_the_update(
+    mock_conn,
+):
+    from soft_delete_aurora import handler
+
+    _, mock_cursor = mock_conn
+    handler.handler(_make_event(), None)
+
+    statements = _statements(mock_cursor)
+    assert any(s.startswith("delete from user_photos where user_id") for s in statements)
+    assert any(s.startswith("delete from identity_documents where user_id") for s in statements)
+    assert any(s.startswith("delete from photo_access_grants") for s in statements)
+    assert statements[-1].startswith("update users"), "the UPDATE must run last (rowcount is read from it)"
+
+
+def test_given_handler_when_update_runs_then_file_keys_and_privacy_columns_are_reset(mock_conn):
+    from soft_delete_aurora import handler
+
+    _, mock_cursor = mock_conn
+    handler.handler(_make_event(), None)
+
+    update = _statements(mock_cursor)[-1]
+    assert "selfie_key = null" in update
+    assert "profile_image_keys = '{}'::text[]" in update
+    assert "public_photos_visible = false" in update
+    assert "friends_photos_visible = false" in update
+    assert "avatar_active = false" in update
+
+
+def test_given_handler_when_row_deletes_run_then_user_id_is_a_parameter_never_interpolated(mock_conn):
+    from soft_delete_aurora import handler
+
+    user_id = "550e8400-e29b-41d4-a716-446655440000"
+    _, mock_cursor = mock_conn
+    handler.handler(_make_event(user_id), None)
+
+    for call_args in mock_cursor.execute.call_args_list:
+        assert user_id not in call_args[0][0]

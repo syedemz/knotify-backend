@@ -1,0 +1,5 @@
+# orphan_photo_sweep Lambda runtime dependencies
+#
+# knotify_db is supplied by the knotify-db Lambda layer and psycopg2 by that
+# layer too; boto3 is provided by the Lambda runtime. The shared s3_versions
+# module is copied in at build time (shared_modules.txt).

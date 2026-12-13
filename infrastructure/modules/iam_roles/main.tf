@@ -28,6 +28,17 @@ locals {
 
   # Shared ARN prefix used in all inline policy resource ARN patterns.
   sm_arn_prefix = "arn:${data.aws_partition.current.partition}:secretsmanager:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
+
+  # Bucket ARNs used by the file-deletion roles (story 16.F7.1). The fallbacks
+  # are exact-prefix patterns used only in isolated module tests where the
+  # s3 / identity_documents modules are not wired.
+  photo_bucket_arns = [
+    var.male_photo_bucket_arn != "" ? var.male_photo_bucket_arn : "arn:aws:s3:::knotify-photos-male-*",
+    var.female_photo_bucket_arn != "" ? var.female_photo_bucket_arn : "arn:aws:s3:::knotify-photos-female-*",
+  ]
+  delete_user_files_bucket_arns = concat(local.photo_bucket_arns, [
+    var.identity_documents_bucket_arn != "" ? var.identity_documents_bucket_arn : "arn:aws:s3:::knotify-profile-validation-documents-*",
+  ])
 }
 
 # ---------------------------------------------------------------------------
@@ -2554,4 +2565,111 @@ resource "aws_iam_role_policy" "can_request_reader_app_user_credential" {
   name   = "can-request-reader-app-user-credential"
   role   = aws_iam_role.can_request_reader.name
   policy = data.aws_iam_policy_document.can_request_reader_app_user_credential.json
+}
+
+# ===========================================================================
+# Role: delete_user_files (story 16.F7.1)
+#
+# For the knotify-delete-user-files Lambda: the account-deletion step that
+# removes every version of a user's files from both photo buckets and the
+# identity-document bucket. It only lists versions and deletes them by version
+# id, so it needs exactly two S3 actions and nothing else:
+#   s3:ListBucketVersions  on each bucket
+#   s3:DeleteObjectVersion on the objects of each bucket
+# It is NOT granted s3:GetObject / s3:GetObjectVersion / s3:PutObject, so it
+# cannot read or write a document. The document bucket's own policy denies
+# those three actions to every principal except uploads_writer and does not need
+# to change for this role. Deleting a version needs no KMS permission.
+#
+# OUTSIDE the VPC (S3 only, no database): AWSLambdaBasicExecutionRole is enough,
+# same as the other DynamoDB-only deletion steps.
+# ===========================================================================
+
+resource "aws_iam_role" "delete_user_files" {
+  name               = "knotify-${var.environment}-delete-user-files"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "delete_user_files_basic_execution" {
+  role       = aws_iam_role.delete_user_files.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "delete_user_files_s3" {
+  statement {
+    sid       = "ListVersionsOfUserFileBuckets"
+    effect    = "Allow"
+    actions   = ["s3:ListBucketVersions"]
+    resources = local.delete_user_files_bucket_arns
+  }
+
+  statement {
+    sid       = "DeleteVersionsOfUserFiles"
+    effect    = "Allow"
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = [for arn in local.delete_user_files_bucket_arns : "${arn}/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "delete_user_files_s3" {
+  name   = "delete-user-files-s3"
+  role   = aws_iam_role.delete_user_files.name
+  policy = data.aws_iam_policy_document.delete_user_files_s3.json
+}
+
+# ===========================================================================
+# Role: orphan_photo_sweep (story 16.F7.1)
+#
+# For the knotify-orphan-photo-sweep Lambda (daily). Reads user_photos to learn
+# which photo ids still have a row, lists object versions in the two PHOTO
+# buckets and deletes the versions of orphan photo folders. It has no access to
+# the identity-document bucket. VPC-attached like every Lambda that opens a
+# database connection.
+# ===========================================================================
+
+resource "aws_iam_role" "orphan_photo_sweep" {
+  name               = "knotify-${var.environment}-orphan-photo-sweep"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "orphan_photo_sweep_vpc_access" {
+  role       = aws_iam_role.orphan_photo_sweep.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+data "aws_iam_policy_document" "orphan_photo_sweep_app_user_credential" {
+  statement {
+    sid       = "ReadAppUserCredential"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = ["${local.sm_arn_prefix}:secret:knotify-${var.environment}-app-user-credential-*"]
+  }
+}
+
+resource "aws_iam_role_policy" "orphan_photo_sweep_app_user_credential" {
+  name   = "orphan-photo-sweep-app-user-credential"
+  role   = aws_iam_role.orphan_photo_sweep.name
+  policy = data.aws_iam_policy_document.orphan_photo_sweep_app_user_credential.json
+}
+
+data "aws_iam_policy_document" "orphan_photo_sweep_s3" {
+  statement {
+    sid       = "ListVersionsOfPhotoBuckets"
+    effect    = "Allow"
+    actions   = ["s3:ListBucketVersions"]
+    resources = local.photo_bucket_arns
+  }
+
+  statement {
+    sid       = "DeleteVersionsOfOrphanPhotos"
+    effect    = "Allow"
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = [for arn in local.photo_bucket_arns : "${arn}/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "orphan_photo_sweep_s3" {
+  name   = "orphan-photo-sweep-s3"
+  role   = aws_iam_role.orphan_photo_sweep.name
+  policy = data.aws_iam_policy_document.orphan_photo_sweep_s3.json
 }

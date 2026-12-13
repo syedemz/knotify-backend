@@ -57,6 +57,10 @@ output "role_arns" {
     reels_reader = aws_iam_role.reels_reader.arn
     # Story 16.F6.1 - reels_ingest IAM role (Reels + ReelChannels tables, YouTube key secret)
     reels_ingest = aws_iam_role.reels_ingest.arn
+    # Story 16.F7.1 — delete_user_files IAM role (S3 list + delete versions on both photo buckets and the document bucket)
+    delete_user_files = aws_iam_role.delete_user_files.arn
+    # Story 16.F7.1 — orphan_photo_sweep IAM role (user_photos read, S3 list + delete versions on the two photo buckets)
+    orphan_photo_sweep = aws_iam_role.orphan_photo_sweep.arn
     # Story 15.F2.2 — notifications_reader IAM role (DynamoDB Query + UpdateItem on Notifications)
     notifications_reader = aws_iam_role.notifications_reader.arn
     # Story 15.F4.3 — can_request_reader IAM role (Postgres read-only via app_user credential)

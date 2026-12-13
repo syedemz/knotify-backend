@@ -267,19 +267,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "female" {
 # reach the photo buckets via the endpoint without going through NAT/IGW.
 # ===========================================================================
 
-resource "aws_vpc_endpoint" "s3" {
-  count = var.vpc_id != null && var.vpc_id != "" ? 1 : 0
-
-  vpc_id            = var.vpc_id
-  service_name      = "com.amazonaws.${data.aws_region.current.region}.s3"
-  vpc_endpoint_type = "Gateway"
-
-  # Policy restricts to both photo bucket ARNs plus any object inside them.
-  # The wildcard on each ARN covers all S3 API actions on the bucket itself
-  # (e.g., ListBucket) and on its objects (e.g., GetObject, PutObject).
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
+locals {
+  endpoint_policy_statements = concat(
+    [
       {
         Sid       = "AllowKnotifyPhotoBuckets"
         Effect    = "Allow"
@@ -302,7 +292,47 @@ resource "aws_vpc_endpoint" "s3" {
           "arn:aws:s3:::knotify-${var.environment}-tfstate/*",
         ]
       },
-    ]
+    ],
+    # Story 16.F7.1: VPC-attached Lambdas (the uploads Lambda that handles ID
+    # documents, and any deletion step placed in the VPC) must reach the
+    # identity-document bucket through this endpoint, otherwise a private subnet
+    # without NAT cannot. Only the actions those Lambdas use are allowed here; the
+    # bucket policy and each role still decide who may do what.
+    [
+      for bucket_arn in compact([var.identity_documents_bucket_arn]) : {
+        Sid       = "AllowKnotifyIdentityDocumentsBucket"
+        Effect    = "Allow"
+        Principal = "*"
+        Action = [
+          "s3:ListBucket",
+          "s3:ListBucketVersions",
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:DeleteObject",
+          "s3:DeleteObjectVersion",
+        ]
+        Resource = [
+          bucket_arn,
+          "${bucket_arn}/*",
+        ]
+      }
+    ],
+  )
+}
+
+resource "aws_vpc_endpoint" "s3" {
+  count = var.vpc_id != null && var.vpc_id != "" ? 1 : 0
+
+  vpc_id            = var.vpc_id
+  service_name      = "com.amazonaws.${data.aws_region.current.region}.s3"
+  vpc_endpoint_type = "Gateway"
+
+  # Policy restricts to both photo bucket ARNs plus any object inside them.
+  # The wildcard on each ARN covers all S3 API actions on the bucket itself
+  # (e.g., ListBucket) and on its objects (e.g., GetObject, PutObject).
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.endpoint_policy_statements
   })
 
   tags = {

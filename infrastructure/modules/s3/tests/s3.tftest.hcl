@@ -421,3 +421,86 @@ run "module_outputs_bucket_arns_are_declared" {
     error_message = "Female bucket must exist to produce a valid female_bucket_arn output"
   }
 }
+
+# ---------------------------------------------------------------------------
+# Story 16.F7.1: the S3 gateway endpoint policy lets VPC-attached Lambdas reach
+# the identity-document bucket, and only when its ARN is given.
+#
+# The bucket resources are overridden with known ARNs so the policy JSON is
+# known at plan time and can be decoded.
+# ---------------------------------------------------------------------------
+run "endpoint_policy_without_document_bucket_names_only_photo_and_state_buckets" {
+  command = plan
+
+  override_resource {
+    target          = aws_s3_bucket.male
+    values          = { arn = "arn:aws:s3:::knotify-photos-male-test-aaaa1111" }
+    override_during = plan
+  }
+
+  override_resource {
+    target          = aws_s3_bucket.female
+    values          = { arn = "arn:aws:s3:::knotify-photos-female-test-bbbb2222" }
+    override_during = plan
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_vpc_endpoint.s3[0].policy).Statement : s.Sid] == [
+      "AllowKnotifyPhotoBuckets",
+      "AllowTerraformStateBucket",
+    ]
+    error_message = "without identity_documents_bucket_arn the endpoint must not mention the document bucket"
+  }
+}
+
+run "endpoint_policy_with_document_bucket_allows_exactly_that_bucket_with_listed_actions" {
+  command = plan
+
+  variables {
+    identity_documents_bucket_arn = "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333"
+  }
+
+  override_resource {
+    target          = aws_s3_bucket.male
+    values          = { arn = "arn:aws:s3:::knotify-photos-male-test-aaaa1111" }
+    override_during = plan
+  }
+
+  override_resource {
+    target          = aws_s3_bucket.female
+    values          = { arn = "arn:aws:s3:::knotify-photos-female-test-bbbb2222" }
+    override_during = plan
+  }
+
+  assert {
+    condition = (
+      length(jsondecode(aws_vpc_endpoint.s3[0].policy).Statement) == 3
+      && one([for s in jsondecode(aws_vpc_endpoint.s3[0].policy).Statement : s if s.Sid == "AllowKnotifyIdentityDocumentsBucket"]).Resource == [
+        "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333",
+        "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333/*",
+      ]
+      && one([for s in jsondecode(aws_vpc_endpoint.s3[0].policy).Statement : s if s.Sid == "AllowKnotifyIdentityDocumentsBucket"]).Effect == "Allow"
+    )
+    error_message = "the endpoint must allow the identity-document bucket and its objects, nothing wider"
+  }
+
+  assert {
+    condition = alltrue([
+      for a in one([for s in jsondecode(aws_vpc_endpoint.s3[0].policy).Statement : s if s.Sid == "AllowKnotifyIdentityDocumentsBucket"]).Action :
+      a != "s3:*"
+    ])
+    error_message = "the document statement must list actions, not s3:*"
+  }
+
+  assert {
+    condition = (
+      one([for s in jsondecode(aws_vpc_endpoint.s3[0].policy).Statement : s if s.Sid == "AllowKnotifyPhotoBuckets"]).Resource == [
+        "arn:aws:s3:::knotify-photos-male-test-aaaa1111",
+        "arn:aws:s3:::knotify-photos-male-test-aaaa1111/*",
+        "arn:aws:s3:::knotify-photos-female-test-bbbb2222",
+        "arn:aws:s3:::knotify-photos-female-test-bbbb2222/*",
+      ]
+    )
+    error_message = "the photo bucket statement must be unchanged"
+  }
+}

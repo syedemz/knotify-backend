@@ -20,6 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 
+import s3_versions
 from botocore.exceptions import ClientError
 
 MIN_BYTES = 1024
@@ -32,7 +33,6 @@ DOCUMENT_TYPES: dict[str, tuple[str, bytes]] = {
     "image/jpeg": ("jpg", b"\xff\xd8\xff"),
 }
 _SIGNATURE_LENGTH = max(len(signature) for _, signature in DOCUMENT_TYPES.values())
-_DELETE_BATCH_SIZE = 1000
 
 
 class DocumentError(Exception):
@@ -157,26 +157,7 @@ def has_uploaded(cur, user_id: str) -> bool:
 
 def delete_all_versions(s3, bucket: str, key: str) -> None:
     """Remove every version and delete marker of one key, leaving nothing readable."""
-    targets: list[dict] = []
-    markers: dict = {}
-    while True:
-        page = s3.list_object_versions(Bucket=bucket, Prefix=key, **markers)
-        for entry in (*page.get("Versions", []), *page.get("DeleteMarkers", [])):
-            if entry["Key"] == key:
-                targets.append({"Key": key, "VersionId": entry["VersionId"]})
-        if not page.get("IsTruncated"):
-            break
-        markers = {
-            "KeyMarker": page["NextKeyMarker"],
-            "VersionIdMarker": page["NextVersionIdMarker"],
-        }
-    for start in range(0, len(targets), _DELETE_BATCH_SIZE):
-        response = s3.delete_objects(
-            Bucket=bucket,
-            Delete={"Objects": targets[start : start + _DELETE_BATCH_SIZE], "Quiet": True},
-        )
-        if response.get("Errors"):
-            raise RuntimeError(f"identity document delete failed for {len(response['Errors'])} version(s)")
+    s3_versions.purge_key(s3, bucket, key)
 
 
 def _inspect_upload(s3, bucket: str, key: str) -> tuple[int, bytes] | None:
