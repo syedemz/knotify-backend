@@ -168,3 +168,15 @@ variable "news_refresh_rate" {
   type        = string
   default     = "1 hour"
 }
+
+variable "reels_ingest_rate" {
+  description = "Story 16.F6.1. How often the active YouTube channels are read, as an EventBridge rate: '3 hours' (default), '6 hours', '1 hour'. Singular unit for 1, plural otherwise. About 800 quota units a day for 100 channels at 3 hours."
+  type        = string
+  default     = "3 hours"
+}
+
+variable "youtube_api_key_secret_name" {
+  description = "Story 16.F6.1. Secrets Manager name of the YouTube Data API key. The owner creates the secret (plain key string, or JSON with an api_key field); Terraform only grants the reels_ingest role read access to it and passes its name to the function."
+  type        = string
+  default     = "knotify/dev/youtube-api-key"
+}

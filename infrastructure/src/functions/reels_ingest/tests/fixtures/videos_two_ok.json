@@ -1,0 +1,47 @@
+{
+  "kind": "youtube#videoListResponse",
+  "items": [
+    {
+      "kind": "youtube#video",
+      "id": "newShortA001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "New A",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {}
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "newShortB001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCbbbbbbbbbbbbbbbbbbbbbb",
+        "title": "New B",
+        "channelTitle": "Chan B",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {}
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    }
+  ]
+}

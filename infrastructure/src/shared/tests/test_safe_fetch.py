@@ -261,3 +261,59 @@ def test_given_a_connection_error_when_connecting_then_network_error():
 def test_the_user_agent_says_what_the_client_is():
     assert safe_fetch.USER_AGENT.startswith("KnotifyNewsIngest/")
     assert "Mozilla" not in safe_fetch.USER_AGENT
+
+
+def test_given_extra_headers_when_building_a_fetch_then_they_reach_the_request(monkeypatch):
+    sent = {}
+
+    class FakeConnection:
+        def __init__(self, host, timeout, resolve):
+            pass
+
+        def request(self, method, target, headers):
+            sent.update(method=method, target=target, headers=headers)
+
+        def getresponse(self):
+            class Response:
+                status = 200
+
+                def getheader(self, name):
+                    return None
+
+                def read(self, amount):
+                    return b""
+
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(safe_fetch, "_PinnedHTTPSConnection", FakeConnection)
+    fetcher = safe_fetch.build_fetch(
+        user_agent="KnotifyReelsIngest/1.0 (test)", extra_headers={"X-Goog-Api-Key": "k"}
+    )
+
+    fetcher("https://api.example.com/v3/videos?id=a")
+
+    assert sent["headers"]["User-Agent"] == "KnotifyReelsIngest/1.0 (test)"
+    assert sent["headers"]["X-Goog-Api-Key"] == "k"
+    assert sent["headers"]["Accept"] == "application/json"
+    assert sent["target"] == "/v3/videos?id=a"
+
+
+def test_given_a_redirect_when_probing_then_status_and_location_are_returned_unfollowed():
+    opener = script(FakeExchange(status=303, headers={"Location": "/watch?v=abc"}))
+
+    result = safe_fetch.probe_redirect(
+        "https://www.example.com/shorts/abc", user_agent="x", open_exchange=opener
+    )
+
+    assert result == (303, "/watch?v=abc")
+    assert opener.opened == ["https://www.example.com/shorts/abc"]
+
+
+def test_given_a_private_address_when_probing_then_it_is_refused():
+    with pytest.raises(FetchError) as caught:
+        safe_fetch.probe_redirect("https://127.0.0.1/shorts/abc", user_agent="x")
+
+    assert caught.value.reason == "private_address"

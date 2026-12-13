@@ -1,0 +1,4 @@
+# knotify-reels-ingest runtime dependencies
+#
+# None. The function uses the standard library and boto3 (provided by the
+# Lambda runtime) and runs without layers.

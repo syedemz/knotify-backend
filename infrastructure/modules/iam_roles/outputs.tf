@@ -53,6 +53,8 @@ output "role_arns" {
 
     # Story 16.F5.2 — news_reader IAM role (DynamoDB Query on NewsArticles only)
     news_reader = aws_iam_role.news_reader.arn
+    # Story 16.F6.1 - reels_ingest IAM role (Reels + ReelChannels tables, YouTube key secret)
+    reels_ingest = aws_iam_role.reels_ingest.arn
     # Story 15.F2.2 — notifications_reader IAM role (DynamoDB Query + UpdateItem on Notifications)
     notifications_reader = aws_iam_role.notifications_reader.arn
     # Story 15.F4.3 — can_request_reader IAM role (Postgres read-only via app_user credential)

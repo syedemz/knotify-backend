@@ -872,3 +872,15 @@ GET /v1/news?category=kashmir&seed=a1b2c3&limit=20
 GET /v1/news?category=kashmir&seed=a1b2c3&limit=20&cursor=<next_cursor from the page above>
 GET /v1/news?category=international
 ```
+
+## Reels (story 16.F6.1)
+
+No endpoint yet. Story 16.F6.1 only fills the `Reels` table with YouTube Shorts and keeps
+the channel list in `ReelChannels`, both managed by the owner without a deploy (see
+`docs/REELS.md`). `GET /v1/reels` arrives in story 16.F6.2; the frontend should wait for
+that section. What the app will receive per item is already fixed by the stored fields:
+`id`, `source` (`youtube`), `external_id` (the video id), `permalink`
+(`https://www.youtube.com/shorts/<id>`), `title`, `author_name`, `author_url`,
+`published_at`. The app embeds `external_id` with the YouTube player and never calls the
+YouTube API.
+

@@ -1,0 +1,19 @@
+{
+  "kind": "youtube#playlistItemListResponse",
+  "items": [
+    {
+      "kind": "youtube#playlistItem",
+      "contentDetails": {
+        "videoId": "upShort00001",
+        "videoPublishedAt": "2026-12-10T08:30:00Z"
+      }
+    },
+    {
+      "kind": "youtube#playlistItem",
+      "contentDetails": {
+        "videoId": "upLong000001",
+        "videoPublishedAt": "2026-12-10T08:30:00Z"
+      }
+    }
+  ]
+}

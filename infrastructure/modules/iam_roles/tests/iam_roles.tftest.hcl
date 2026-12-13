@@ -2601,3 +2601,107 @@ run "role_arns_output_contains_news_reader" {
     error_message = "role_arns[news_reader] must be wired to aws_iam_role.news_reader.arn"
   }
 }
+
+# ---------------------------------------------------------------------------
+# reels_ingest role tests - story 16.F6.1
+# ---------------------------------------------------------------------------
+
+run "reels_ingest_role_has_basic_execution_only_and_no_vpc_access" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.reels_ingest_basic_execution.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+    error_message = "reels_ingest must attach AWSLambdaBasicExecutionRole (it runs outside the VPC)"
+  }
+}
+
+run "reels_ingest_has_exactly_the_table_actions_it_needs_on_exact_arns" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    reels_table_arn               = "arn:aws:dynamodb:eu-central-1:123456789012:table/Reels"
+    reel_channels_table_arn       = "arn:aws:dynamodb:eu-central-1:123456789012:table/ReelChannels"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.reels_ingest_dynamodb.statement) == 2
+      && one([for s in data.aws_iam_policy_document.reels_ingest_dynamodb.statement : s if s.sid == "ReelsQueryPutDelete"]).actions == toset(["dynamodb:Query", "dynamodb:PutItem", "dynamodb:DeleteItem"])
+      && one([for s in data.aws_iam_policy_document.reels_ingest_dynamodb.statement : s if s.sid == "ReelsQueryPutDelete"]).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/Reels"])
+    )
+    error_message = "reels_ingest may only Query, PutItem and DeleteItem on exactly the Reels table ARN"
+  }
+
+  assert {
+    condition = (
+      one([for s in data.aws_iam_policy_document.reels_ingest_dynamodb.statement : s if s.sid == "ReelChannelsScanPutUpdate"]).actions == toset(["dynamodb:Scan", "dynamodb:PutItem", "dynamodb:UpdateItem"])
+      && one([for s in data.aws_iam_policy_document.reels_ingest_dynamodb.statement : s if s.sid == "ReelChannelsScanPutUpdate"]).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/ReelChannels"])
+    )
+    error_message = "reels_ingest may only Scan, PutItem and UpdateItem on exactly the ReelChannels table ARN"
+  }
+}
+
+run "reels_ingest_tables_fall_back_to_exact_table_names_not_a_wildcard" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.reels_ingest_dynamodb.statement :
+      alltrue([for r in s.resources : !strcontains(r, "*") && (endswith(r, "table/Reels") || endswith(r, "table/ReelChannels"))])
+    ])
+    error_message = "without explicit ARNs the role must still name each table, never use a wildcard"
+  }
+}
+
+run "reels_ingest_can_read_only_the_youtube_key_secret" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    youtube_api_key_secret_name   = "knotify/test/youtube-api-key"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.reels_ingest_youtube_key.statement) == 1
+      && one(data.aws_iam_policy_document.reels_ingest_youtube_key.statement).actions == toset(["secretsmanager:GetSecretValue"])
+      && one(data.aws_iam_policy_document.reels_ingest_youtube_key.statement).resources == toset(["arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify/test/youtube-api-key-??????"])
+    )
+    error_message = "reels_ingest may only GetSecretValue on the one YouTube key secret (name plus the 6-character suffix)"
+  }
+}
+
+run "role_arns_output_contains_reels_ingest" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.reels_ingest
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-reels-ingest"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["reels_ingest"] == "arn:aws:iam::123456789012:role/knotify-test-reels-ingest"
+    error_message = "role_arns[reels_ingest] must be wired to aws_iam_role.reels_ingest.arn"
+  }
+}

@@ -244,6 +244,11 @@ module "iam_roles" {
   # Scope the news_ingest role's PutItem and Query to the NewsArticles table (story 16.F5.1).
   news_articles_table_arn = module.dynamodb.news_articles_arn
 
+  # Scope the reels_ingest role to the two reels tables and the YouTube key secret (story 16.F6.1).
+  reels_table_arn             = module.dynamodb.reels_arn
+  reel_channels_table_arn     = module.dynamodb.reel_channels_arn
+  youtube_api_key_secret_name = var.youtube_api_key_secret_name
+
   # Scope push_fanout Secrets Manager permission to the prod Expo push credential ARN.
   # Forward reference — Terraform resolves this after the secret resource below is declared.
   expo_push_secret_arn = aws_secretsmanager_secret.expo_push_credential.arn
@@ -1910,6 +1915,31 @@ module "news_ingest" {
   table_name        = module.dynamodb.news_articles_table_name
   feeds_file        = "${path.module}/../../src/functions/news_ingest/news_feeds.json"
   news_refresh_rate = var.news_refresh_rate
+}
+
+# ---------------------------------------------------------------------------
+# reels_ingest Lambda - story 16.F6.1
+#
+# Reads the active channels of the ReelChannels table every
+# var.reels_ingest_rate (default 3 hours) and stores new YouTube Shorts in the
+# Reels table; a daily task rechecks every stored video and a daily task finds
+# new channel candidates. The YouTube API key lives in Secrets Manager under
+# var.youtube_api_key_secret_name and is created by the owner, not by Terraform.
+# Channels are managed with scripts/manage_channels.py, no deploy needed.
+#
+# Placement: OUTSIDE the VPC - needs the internet, uses no database. No layers.
+# ---------------------------------------------------------------------------
+
+module "reels_ingest" {
+  source = "../../modules/reels_ingest"
+
+  function_name               = "knotify-reels-ingest-${var.environment}"
+  filename                    = "${path.module}/../../../build/reels_ingest.zip"
+  role_arn                    = module.iam_roles.role_arns["reels_ingest"]
+  reels_table_name            = module.dynamodb.reels_table_name
+  reel_channels_table_name    = module.dynamodb.reel_channels_table_name
+  youtube_api_key_secret_name = var.youtube_api_key_secret_name
+  reels_ingest_rate           = var.reels_ingest_rate
 }
 
 # ---------------------------------------------------------------------------

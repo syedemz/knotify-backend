@@ -211,3 +211,21 @@ variable "news_articles_table_arn" {
   type        = string
   default     = ""
 }
+
+variable "reels_table_arn" {
+  description = "ARN of the Reels DynamoDB table (story 16.F6.1). Scopes the reels_ingest role's Query, PutItem and DeleteItem. Pass module.dynamodb.reels_arn. Empty falls back to the table's ARN built from the current account and region."
+  type        = string
+  default     = ""
+}
+
+variable "reel_channels_table_arn" {
+  description = "ARN of the ReelChannels DynamoDB table (story 16.F6.1). Scopes the reels_ingest role's Scan, PutItem and UpdateItem. Pass module.dynamodb.reel_channels_arn. Empty falls back to the table's ARN built from the current account and region."
+  type        = string
+  default     = ""
+}
+
+variable "youtube_api_key_secret_name" {
+  description = "Name of the Secrets Manager secret that holds the YouTube Data API key (story 16.F6.1), for example knotify/dev/youtube-api-key. The reels_ingest role may read exactly this secret (ARN built with the 6-character suffix Secrets Manager appends). The secret itself is created by the owner, never by Terraform, so the key stays out of state and tfvars."
+  type        = string
+  default     = "knotify/dev/youtube-api-key"
+}

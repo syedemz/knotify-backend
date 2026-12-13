@@ -1099,3 +1099,76 @@ run "news_articles_is_protected_in_prod" {
     error_message = "NewsArticles must have deletion protection in prod"
   }
 }
+
+# ---------------------------------------------------------------------------
+# Reels and ReelChannels tables — story 16.F6.1
+# ---------------------------------------------------------------------------
+run "reels_key_schema_billing_and_ttl" {
+  command = plan
+
+  variables {
+    environment                    = "dev"
+    point_in_time_recovery_enabled = false
+    deletion_protection_enabled    = false
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.reels.name == "Reels" && aws_dynamodb_table.reels.billing_mode == "PAY_PER_REQUEST"
+    error_message = "table must be named Reels and be on-demand"
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.reels.hash_key == "feed" && aws_dynamodb_table.reels.range_key == "sort_key"
+    error_message = "Reels keys must be feed (hash) and sort_key (range)"
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.reels.ttl[0].attribute_name == "ttl" && aws_dynamodb_table.reels.ttl[0].enabled == true
+    error_message = "Reels TTL must be enabled on the ttl attribute"
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.reels.server_side_encryption[0].enabled == true
+    error_message = "Reels must be encrypted at rest"
+  }
+}
+
+run "reel_channels_is_a_plain_config_table_without_ttl" {
+  command = plan
+
+  variables {
+    environment                    = "dev"
+    point_in_time_recovery_enabled = true
+    deletion_protection_enabled    = false
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.reel_channels.name == "ReelChannels" && aws_dynamodb_table.reel_channels.hash_key == "channel_id"
+    error_message = "ReelChannels must be named ReelChannels with channel_id as its key"
+  }
+
+  assert {
+    condition     = length(aws_dynamodb_table.reel_channels.ttl) == 0 || aws_dynamodb_table.reel_channels.ttl[0].enabled == false
+    error_message = "ReelChannels is configuration and must never expire rows"
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.reel_channels.point_in_time_recovery[0].enabled == true
+    error_message = "ReelChannels must follow the point-in-time-recovery flag so a mistaken delete can be undone"
+  }
+}
+
+run "reels_tables_are_protected_in_prod" {
+  command = plan
+
+  variables {
+    environment                    = "prod"
+    point_in_time_recovery_enabled = true
+    deletion_protection_enabled    = true
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.reels.deletion_protection_enabled == true && aws_dynamodb_table.reel_channels.deletion_protection_enabled == true
+    error_message = "both reels tables must have deletion protection in prod"
+  }
+}

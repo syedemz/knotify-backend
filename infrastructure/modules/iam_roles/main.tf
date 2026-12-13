@@ -2302,6 +2302,88 @@ resource "aws_iam_role_policy" "news_reader_dynamodb" {
 }
 
 # ===========================================================================
+# Role: reels_ingest (story 16.F6.1)
+#
+# For the reels_ingest Lambda (3-hourly ingest, daily recheck, daily discovery,
+# and on-demand runs). Calls the YouTube Data API over the public internet,
+# reads the API key from Secrets Manager and keeps two DynamoDB tables.
+#
+# OUTSIDE the VPC: it needs the internet and uses no database. Basic execution
+# (CloudWatch Logs) is enough. Metrics are CloudWatch Embedded Metric Format log
+# lines, so the role needs no cloudwatch:PutMetricData.
+#
+# DynamoDB, exact table ARNs (neither table has a GSI):
+#   Reels         Query      - which videos are stored; the recheck's list
+#                 PutItem    - store a new Short
+#                 DeleteItem - remove a video that no longer qualifies
+#   ReelChannels  Scan       - the channel list, read on every run
+#                 PutItem    - a discovered candidate (conditional: never overwrites)
+#                 UpdateItem - last_ingested_at / last_error after each channel
+#
+# Secrets Manager: GetSecretValue on the one YouTube key secret. The ARN ends in
+# the six random characters Secrets Manager appends to every secret name.
+# ===========================================================================
+
+resource "aws_iam_role" "reels_ingest" {
+  name               = "knotify-${var.environment}-reels-ingest"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "reels_ingest_basic_execution" {
+  role       = aws_iam_role.reels_ingest.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "reels_ingest_dynamodb" {
+  statement {
+    sid    = "ReelsQueryPutDelete"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:DeleteItem",
+    ]
+    resources = [
+      var.reels_table_arn != "" ? var.reels_table_arn : "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/Reels",
+    ]
+  }
+
+  statement {
+    sid    = "ReelChannelsScanPutUpdate"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Scan",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+    ]
+    resources = [
+      var.reel_channels_table_arn != "" ? var.reel_channels_table_arn : "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/ReelChannels",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "reels_ingest_dynamodb" {
+  name   = "reels-ingest-dynamodb"
+  role   = aws_iam_role.reels_ingest.name
+  policy = data.aws_iam_policy_document.reels_ingest_dynamodb.json
+}
+
+data "aws_iam_policy_document" "reels_ingest_youtube_key" {
+  statement {
+    sid       = "ReadYouTubeApiKey"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = ["${local.sm_arn_prefix}:secret:${var.youtube_api_key_secret_name}-??????"]
+  }
+}
+
+resource "aws_iam_role_policy" "reels_ingest_youtube_key" {
+  name   = "reels-ingest-youtube-key"
+  role   = aws_iam_role.reels_ingest.name
+  policy = data.aws_iam_policy_document.reels_ingest_youtube_key.json
+}
+
+# ===========================================================================
 # Role: notifications_reader (story 15.F2.2)
 #
 # Also reads the app_user Postgres credential (secretsmanager:GetSecretValue)

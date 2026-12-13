@@ -1,4 +1,7 @@
-"""Safe HTTPS fetching for the news ingest (story 16.F5.1).
+"""Safe HTTPS fetching shared by the news ingest (16.F5.1) and the reels ingest (16.F6.1).
+
+Lives in `src/shared/` and is copied into a function's zip by build_package.py
+when the function lists it in `shared_modules.txt`.
 
 Feed addresses are reviewed, but article pages and redirects are not, so every
 request goes through the same rules:
@@ -11,7 +14,8 @@ request goes through the same rules:
     checked the same way;
   - 5 s socket timeout, 15 s for the whole request, 2 MB limit (also after
     decompression);
-  - an honest User-Agent. We never pretend to be a browser.
+  - an honest User-Agent. We never pretend to be a browser. `USER_AGENT` is the
+    news ingest's; other callers pass their own to `build_fetch`.
 
 `fetch` takes the connection opener as an argument so the redirect and size
 rules are tested without a network.
@@ -25,10 +29,15 @@ import socket
 import ssl
 import time
 import zlib
-from typing import Callable, Protocol
+import functools
+from typing import Callable, Mapping, Protocol
 from urllib.parse import SplitResult, urljoin, urlsplit
 
 USER_AGENT = "KnotifyNewsIngest/1.0 (feed reader for the Knotify app)"
+DEFAULT_ACCEPT = (
+    "application/rss+xml, application/atom+xml, application/xml, text/xml, "
+    "text/html;q=0.5, */*;q=0.1"
+)
 SOCKET_TIMEOUT_SECONDS = 5.0
 TOTAL_TIMEOUT_SECONDS = 15.0
 MAX_BYTES = 2 * 1024 * 1024
@@ -140,7 +149,14 @@ class _PinnedExchange:
         self._connection.close()
 
 
-def open_pinned_exchange(parts: SplitResult, timeout: float) -> Exchange:
+def open_pinned_exchange(
+    parts: SplitResult,
+    timeout: float,
+    *,
+    user_agent: str = USER_AGENT,
+    accept: str = DEFAULT_ACCEPT,
+    extra_headers: Mapping[str, str] | None = None,
+) -> Exchange:
     connection = _PinnedHTTPSConnection(parts.hostname, timeout, resolve_public_addresses)
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     try:
@@ -148,9 +164,10 @@ def open_pinned_exchange(parts: SplitResult, timeout: float) -> Exchange:
             "GET",
             target,
             headers={
-                "User-Agent": USER_AGENT,
-                "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.5, */*;q=0.1",
+                "User-Agent": user_agent,
+                "Accept": accept,
                 "Accept-Encoding": "gzip",
+                **(extra_headers or {}),
             },
         )
         return _PinnedExchange(connection, connection.getresponse())
@@ -222,3 +239,46 @@ def fetch(
         finally:
             exchange.close()
     raise FetchError("too_many_redirects")
+
+
+def build_fetch(
+    *,
+    user_agent: str,
+    accept: str = "application/json",
+    extra_headers: Mapping[str, str] | None = None,
+) -> Callable[[str], bytes]:
+    """A `fetch(url)` that identifies itself as `user_agent`.
+
+    `extra_headers` carries credentials (for example an API key header), so a
+    secret never appears in a URL and never reaches a log line.
+    """
+    opener = functools.partial(
+        open_pinned_exchange, user_agent=user_agent, accept=accept, extra_headers=extra_headers
+    )
+    return lambda url: fetch(url, open_exchange=opener)
+
+
+def probe_redirect(
+    url: str,
+    *,
+    user_agent: str,
+    open_exchange: OpenExchange | None = None,
+) -> tuple[int, str | None]:
+    """One request without following redirects: (status, Location header).
+
+    The address rules still apply. The body is never read.
+    """
+    parts = check_url(url)
+    opener = open_exchange or functools.partial(
+        open_pinned_exchange, user_agent=user_agent, accept="text/html"
+    )
+    try:
+        exchange = opener(parts, SOCKET_TIMEOUT_SECONDS)
+    except TimeoutError as exc:
+        raise FetchError("timeout") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise FetchError("network_error") from exc
+    try:
+        return exchange.status, exchange.getheader("Location")
+    finally:
+        exchange.close()

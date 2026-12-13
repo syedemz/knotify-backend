@@ -254,6 +254,31 @@ class TestBuild(unittest.TestCase):
         self.assertIn("news_feeds.json", names)
         self.assertFalse(any("tests" in n for n in names), names)
 
+    def test_given_shared_modules_list_when_build_then_those_modules_are_in_the_zip(self):
+        src_root, build_dir = self._make_src_root({
+            "functions/my_func/handler.py": "def handler(e, c): return {}",
+            "functions/my_func/shared_modules.txt": "# shared\nsafe_fetch.py\n",
+            "shared/safe_fetch.py": "X = 1",
+            "shared/unlisted.py": "Y = 2",
+        })
+
+        rc = build("my_func", src_root, build_dir)
+
+        self.assertEqual(rc, 0)
+        with zipfile.ZipFile(build_dir / "my_func.zip") as zf:
+            names = zf.namelist()
+        self.assertIn("safe_fetch.py", names)
+        self.assertNotIn("unlisted.py", names)
+        self.assertNotIn("shared_modules.txt", names)
+
+    def test_given_a_listed_shared_module_that_does_not_exist_when_build_then_it_fails(self):
+        src_root, build_dir = self._make_src_root({
+            "functions/my_func/handler.py": "def handler(e, c): return {}",
+            "functions/my_func/shared_modules.txt": "missing.py\n",
+        })
+
+        self.assertNotEqual(build("my_func", src_root, build_dir), 0)
+
     def test_given_nonexistent_function_when_build_then_returns_nonzero(self):
         src_root, build_dir = self._make_src_root({})
         rc = build("nonexistent_func", src_root, build_dir)
