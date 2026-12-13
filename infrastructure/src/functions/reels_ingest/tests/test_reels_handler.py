@@ -126,3 +126,45 @@ def test_the_api_key_never_appears_in_logs_or_metrics(wired, capsys, caplog, mon
     reels_handler.handler({"task": "ingest"}, None)
 
     assert "SUPER-SECRET-KEY-VALUE" not in capsys.readouterr().out + caplog.text
+
+
+def test_given_the_recheck_task_when_invoked_then_instagram_reels_are_rechecked_too_and_counted(wired, monkeypatch, capsys):
+    import reel_instagram
+    from reel_fakes import FakeOembed, oembed_answer
+
+    oembed = FakeOembed(
+        CuE2WNQs6vH=oembed_answer("instagram_oembed_reel.json"),
+        gone12345=oembed_answer("instagram_oembed_not_found.json", 400),
+    )
+    monkeypatch.setattr(
+        reels_handler, "_check_instagram", lambda code: reel_instagram.check_embed(code, oembed)
+    )
+    for code in ("CuE2WNQs6vH", "gone12345"):
+        link = reel_instagram.parse_link(f"https://www.instagram.com/reel/{code}/")
+        record = reel_instagram.build_instagram_record(link, title=None, user_name=None, added_by="o", now=NOW)
+        wired.reels.items[("kashmir", record["sort_key"])] = record
+    wired.fake.when("videos", listing())
+
+    result = reels_handler.handler({"task": "recheck"}, None)
+
+    assert (result["instagram_rechecked"], result["instagram_removed"]) == (2, 1)
+    assert [k for _, k in wired.reels.items] == ["instagram#CuE2WNQs6vH"]
+    (line,) = metric_lines(capsys)
+    assert line["InstagramRemoved"] == 1 and line["InstagramRechecked"] == 2
+
+
+def test_given_a_real_check_when_instagram_is_rechecked_then_it_goes_through_the_safe_fetcher(monkeypatch):
+    import reel_instagram
+
+    seen = {}
+
+    def fake_builder(*, user_agent):
+        seen["user_agent"] = user_agent
+        return lambda url: (200, fixture_bytes("instagram_oembed_reel.json"))
+
+    monkeypatch.setattr(reels_handler, "_resources", {})
+    monkeypatch.setattr(safe_fetch, "build_fetch_response", fake_builder)
+
+    verdict = reels_handler._check_instagram("CuE2WNQs6vH")
+
+    assert verdict.outcome == reel_instagram.OK and seen["user_agent"] == reel_instagram.USER_AGENT

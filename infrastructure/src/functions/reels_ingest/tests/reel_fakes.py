@@ -92,6 +92,10 @@ def make_api(fake: FakeYouTube) -> tuple[youtube_api.YouTubeApi, youtube_api.Quo
     return youtube_api.YouTubeApi(fake, meter), meter
 
 
+class _ConditionalCheckFailed(Exception):
+    pass
+
+
 class FakeReelsTable:
     """Enough of a DynamoDB table for ReelStore: one partition, begins_with on the sort key."""
 
@@ -111,15 +115,52 @@ class FakeReelsTable:
             rows = [{name: row[name] for name in names} for row in rows]
         return {"Items": rows}
 
-    def put_item(self, Item):
+    def get_item(self, Key):
+        item = self.items.get((Key["feed"], Key["sort_key"]))
+        return {"Item": copy.deepcopy(item)} if item else {}
+
+    def put_item(self, Item, ConditionExpression=None):
+        if ConditionExpression == "attribute_not_exists(sort_key)" and (Item["feed"], Item["sort_key"]) in self.items:
+            raise _ConditionalCheckFailed()
         self.items[(Item["feed"], Item["sort_key"])] = copy.deepcopy(Item)
 
     def delete_item(self, Key):
         self.items.pop((Key["feed"], Key["sort_key"]), None)
 
+    meta = type(
+        "Meta",
+        (),
+        {
+            "client": type(
+                "Client",
+                (),
+                {"exceptions": type("Exc", (), {"ConditionalCheckFailedException": _ConditionalCheckFailed})},
+            )
+        },
+    )
 
-class _ConditionalCheckFailed(Exception):
-    pass
+
+class FakeOembed:
+    """A `fetch_response(url)` for Instagram oEmbed: scripted by shortcode, records the URLs asked."""
+
+    def __init__(self, **answers) -> None:
+        self.answers = answers
+        self.urls: list[str] = []
+
+    def __call__(self, url: str):
+        from urllib.parse import parse_qs, urlsplit
+
+        self.urls.append(url)
+        asked = parse_qs(urlsplit(url).query)["url"][0]
+        shortcode = asked.rstrip("/").rsplit("/", 1)[1]
+        answer = self.answers[shortcode]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def oembed_answer(fixture: str, status: int = 200):
+    return status, fixture_bytes(fixture)
 
 
 class FakeChannelsTable:

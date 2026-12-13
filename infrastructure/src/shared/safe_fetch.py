@@ -205,13 +205,13 @@ def _read_capped(exchange: Exchange, deadline: float, clock: Callable[[], float]
     return decoded
 
 
-def fetch(
+def _fetch(
     url: str,
+    open_exchange: OpenExchange,
+    clock: Callable[[], float],
     *,
-    open_exchange: OpenExchange = open_pinned_exchange,
-    clock: Callable[[], float] = time.monotonic,
-) -> bytes:
-    """GET `url` and return the body, following at most MAX_REDIRECTS redirects."""
+    read_any_status: bool,
+) -> tuple[int, bytes]:
     deadline = clock() + TOTAL_TIMEOUT_SECONDS
     current = url
     for _ in range(MAX_REDIRECTS + 1):
@@ -229,9 +229,9 @@ def fetch(
                     raise FetchError("bad_redirect")
                 current = urljoin(current, location)
                 continue
-            if exchange.status != 200:
+            if exchange.status != 200 and not read_any_status:
                 raise FetchError(f"http_{exchange.status}")
-            return _read_capped(exchange, deadline, clock)
+            return exchange.status, _read_capped(exchange, deadline, clock)
         except TimeoutError as exc:
             raise FetchError("timeout") from exc
         except (OSError, http.client.HTTPException) as exc:
@@ -239,6 +239,29 @@ def fetch(
         finally:
             exchange.close()
     raise FetchError("too_many_redirects")
+
+
+def fetch(
+    url: str,
+    *,
+    open_exchange: OpenExchange = open_pinned_exchange,
+    clock: Callable[[], float] = time.monotonic,
+) -> bytes:
+    """GET `url` and return the body, following at most MAX_REDIRECTS redirects."""
+    return _fetch(url, open_exchange, clock, read_any_status=False)[1]
+
+
+def fetch_response(
+    url: str,
+    *,
+    open_exchange: OpenExchange = open_pinned_exchange,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[int, bytes]:
+    """Like `fetch`, but any final status is returned with its body instead of raised.
+
+    For APIs that explain a refusal in the body of a 4xx answer.
+    """
+    return _fetch(url, open_exchange, clock, read_any_status=True)
 
 
 def build_fetch(
@@ -282,3 +305,11 @@ def probe_redirect(
         return exchange.status, exchange.getheader("Location")
     finally:
         exchange.close()
+
+
+def build_fetch_response(
+    *, user_agent: str, accept: str = "application/json"
+) -> Callable[[str], tuple[int, bytes]]:
+    """A `fetch_response(url)` that identifies itself as `user_agent`."""
+    opener = functools.partial(open_pinned_exchange, user_agent=user_agent, accept=accept)
+    return lambda url: fetch_response(url, open_exchange=opener)

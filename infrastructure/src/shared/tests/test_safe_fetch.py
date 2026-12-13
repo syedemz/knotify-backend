@@ -317,3 +317,26 @@ def test_given_a_private_address_when_probing_then_it_is_refused():
         safe_fetch.probe_redirect("https://127.0.0.1/shorts/abc", user_agent="x")
 
     assert caught.value.reason == "private_address"
+
+
+def test_given_a_400_with_a_body_when_fetched_as_a_response_then_status_and_body_are_returned():
+    exchange = FakeExchange(400, body=b'{"error":{"code":24}}')
+
+    status, body = safe_fetch.fetch_response("https://a.example.com/x", open_exchange=script(exchange))
+
+    assert (status, body) == (400, b'{"error":{"code":24}}')
+    assert exchange.closed
+
+
+def test_given_a_redirect_when_fetched_as_a_response_then_it_is_followed_and_the_final_status_returned():
+    opener = script(FakeExchange(301, {"Location": "https://b.example.com/y"}), FakeExchange(200, body=b"ok"))
+
+    assert safe_fetch.fetch_response("https://a.example.com/x", open_exchange=opener) == (200, b"ok")
+
+
+def test_given_a_forbidden_url_when_fetched_as_a_response_then_it_is_still_refused():
+    with pytest.raises(FetchError) as caught:
+        safe_fetch.fetch_response("http://a.example.com/x", open_exchange=script())
+
+    assert caught.value.reason == "not_https"
+

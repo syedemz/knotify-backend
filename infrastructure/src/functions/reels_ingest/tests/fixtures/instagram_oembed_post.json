@@ -1,0 +1,8 @@
+{
+ "version": "1.0",
+ "provider_name": "Instagram",
+ "provider_url": "https://www.instagram.com/",
+ "type": "rich",
+ "width": 658,
+ "html": "<blockquote class=\"instagram-media\" data-instgrm-captioned data-instgrm-permalink=\"https://www.instagram.com/p/BsOGulcndj-/?utm_source=ig_embed&amp;utm_campaign=loading\" data-instgrm-version=\"14\"><div> <a href=\"https://www.instagram.com/p/BsOGulcndj-/?utm_source=ig_embed&amp;utm_campaign=loading\" target=\"_blank\"> <div> <div></div> <div> <div></div> <div></div></div></div><div></div> <div><svg/></div><div> <div>View this post on Instagram</div></div><div></div> <div><div> <div></div> <div></div> <div></div></div><div> <div></div> <div></div></div><div> <div></div> <div></div> <div></div></div></div> <div> <div></div> <div></div></div></a></div></blockquote>\n<script async src=\"//platform.instagram.com/en_US/embeds.js\"></script>"
+}

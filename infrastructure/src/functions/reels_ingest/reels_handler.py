@@ -4,7 +4,7 @@ One function, three jobs, chosen by the event's `task`:
 
     {"task": "ingest"}    every 3 hours (default for an empty event): read the
                           active channels, store new Shorts
-    {"task": "recheck"}   daily: remove stored videos that no longer qualify
+    {"task": "recheck"}   daily: remove stored videos and Instagram reels that no longer qualify
     {"task": "discover"}  daily: keyword searches, new channels become candidates
 
 EventBridge supplies the task as constant input. The same function is started by
@@ -29,6 +29,7 @@ from typing import Any
 import channel_registry
 import reel_discovery
 import reel_ingest
+import reel_instagram
 import reel_metrics
 import reel_recheck
 import reel_store
@@ -62,6 +63,12 @@ def _probe(url: str) -> tuple[int, str | None]:
     return safe_fetch.probe_redirect(url, user_agent=youtube_api.USER_AGENT)
 
 
+def _check_instagram(shortcode: str) -> reel_instagram.Verdict:
+    if "oembed" not in _resources:
+        _resources["oembed"] = safe_fetch.build_fetch_response(user_agent=reel_instagram.USER_AGENT)
+    return reel_instagram.check_embed(shortcode, _resources["oembed"])
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     task = (event or {}).get("task", "ingest")
     if task not in TASKS:
@@ -87,12 +94,16 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             }
             result: dict[str, Any] = {**vars(summary)}
         elif task == "recheck":
+            instagram_summary = reel_recheck.run_instagram_recheck(store=store, check=_check_instagram)
             recheck_summary = reel_recheck.run_recheck(channels, api=api, store=store)
             values = {
                 "VideosRechecked": recheck_summary.videos_rechecked,
                 "VideosRemoved": recheck_summary.videos_removed,
+                "InstagramRechecked": instagram_summary.instagram_rechecked,
+                "InstagramRemoved": instagram_summary.instagram_removed,
+                "InstagramUnanswered": instagram_summary.instagram_unanswered,
             }
-            result = {**vars(recheck_summary)}
+            result = {**vars(recheck_summary), **vars(instagram_summary)}
         else:
             terms = reel_discovery.load_search_terms(
                 json.loads(SEARCH_TERMS_FILE.read_text(encoding="utf-8"))

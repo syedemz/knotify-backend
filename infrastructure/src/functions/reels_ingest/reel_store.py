@@ -1,7 +1,7 @@
 """Reels records and DynamoDB access (story 16.F6.1).
 
-Table layout (read by GET /v1/reels in story 16.F6.2, and written by the
-Instagram script in 16.F6.3):
+Table layout (read by GET /v1/reels in story 16.F6.2; Instagram rows are
+written by scripts/add_reel.py in 16.F6.3):
 
     feed       (partition key)  "kashmir"
     sort_key   (sort key)       "<source>#<external_id>", for example
@@ -12,6 +12,7 @@ Instagram script in 16.F6.3):
     stored_at           when we stored it
     ttl                 YouTube only: stored_at + 14 days (epoch seconds).
                         Instagram items carry no ttl.
+    added_by            Instagram only: the IAM identity of the owner who added it
 
 No view counts or other statistics are stored.
 """
@@ -26,6 +27,7 @@ import youtube_api
 
 FEED = "kashmir"
 SOURCE_YOUTUBE = "youtube"
+SOURCE_INSTAGRAM = "instagram"
 YOUTUBE_RETENTION = timedelta(days=14)
 _MAX_TITLE_CHARACTERS = 200
 
@@ -58,11 +60,11 @@ class ReelStore:
     def __init__(self, table: Any) -> None:
         self._table = table
 
-    def _query_all(self, **extra: Any) -> list[dict[str, Any]]:
+    def _query_all(self, source: str, **extra: Any) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         request: dict[str, Any] = {
             "KeyConditionExpression": "feed = :feed AND begins_with(sort_key, :prefix)",
-            "ExpressionAttributeValues": {":feed": FEED, ":prefix": f"{SOURCE_YOUTUBE}#"},
+            "ExpressionAttributeValues": {":feed": FEED, ":prefix": f"{source}#"},
             **extra,
         }
         while True:
@@ -73,11 +75,25 @@ class ReelStore:
             request["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
     def known_youtube_ids(self) -> set[str]:
-        rows = self._query_all(ProjectionExpression="external_id")
+        rows = self._query_all(SOURCE_YOUTUBE, ProjectionExpression="external_id")
         return {row["external_id"] for row in rows}
 
     def youtube_items(self) -> list[dict[str, Any]]:
-        return self._query_all()
+        return self._query_all(SOURCE_YOUTUBE)
+
+    def instagram_items(self) -> list[dict[str, Any]]:
+        return self._query_all(SOURCE_INSTAGRAM)
+
+    def get(self, sort_key: str) -> dict[str, Any] | None:
+        return self._table.get_item(Key={"feed": FEED, "sort_key": sort_key}).get("Item")
+
+    def add_new(self, record: dict[str, Any]) -> bool:
+        """Insert a row. False (and no change) when the sort key already exists."""
+        try:
+            self._table.put_item(Item=record, ConditionExpression="attribute_not_exists(sort_key)")
+        except self._table.meta.client.exceptions.ConditionalCheckFailedException:
+            return False
+        return True
 
     def put(self, record: dict[str, Any]) -> None:
         self._table.put_item(Item=record)

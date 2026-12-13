@@ -873,12 +873,13 @@ GET /v1/news?category=kashmir&seed=a1b2c3&limit=20&cursor=<next_cursor from the 
 GET /v1/news?category=international
 ```
 
-## Reels (stories 16.F6.1, 16.F6.2)
+## Reels (stories 16.F6.1, 16.F6.2, 16.F6.3)
 
 A shuffled feed of short videos for the Reels tab. The server returns links and
 text only, never video files. Today every item is a YouTube Short (ingested by
-`reels_ingest`, see `docs/REELS.md`); hand-picked Instagram reels join in story
-16.F6.3 with the same item shape, so the app should already switch on `source`.
+`reels_ingest`, see `docs/REELS.md`) or a hand-picked public Instagram reel
+(added by the owner with `scripts/add_reel.py`), in the same item shape, so the
+app switches on `source`.
 The app never calls the YouTube API and never holds a channel list.
 
 ### GET /v1/reels
@@ -916,6 +917,16 @@ Response `200`:
   per-user state.
 - `source` is `youtube` or `instagram`. For `youtube`, embed `external_id` with
   the YouTube player; `permalink` is the public address of the Short.
+- For `instagram`, embed with Instagram's own embed: `external_id` is the post
+  id and `permalink` is `https://www.instagram.com/reel/<external_id>/`, the
+  address to give the embed (a WebView or the Instagram embed script) and to
+  open in the Instagram app. The server never returns video files or embed HTML.
+  Instagram's oEmbed gives no title or author, so an Instagram item's `title`
+  is what the owner typed, or the placeholder `Instagram reel`, and
+  `author_name`/`author_url` are the creator's `@user` and profile page, or the
+  placeholders `Instagram` and `https://www.instagram.com/`. `published_at` is
+  the day the owner added the reel. Treat the placeholders as "no title/author
+  to show" rather than as real names.
 - `next_cursor` is `null` on the last page. Stop asking then. An empty `reels`
   array with a `null` cursor means nothing is available (for example every
   source is switched off): show the empty state.

@@ -92,3 +92,19 @@ def test_given_a_channel_when_added_changed_and_ingested_then_the_real_table_fol
     assert "last_error" not in saved
     store.remove(CHANNEL_A)
     assert store.list_all() == []
+
+
+def test_given_instagram_rows_when_added_twice_read_and_deleted_then_the_real_table_follows(reels):
+    import reel_instagram
+
+    store = reel_store.ReelStore(reels)
+    link = reel_instagram.parse_link("https://www.instagram.com/reel/CuE2WNQs6vH/")
+    record = reel_instagram.build_instagram_record(link, title="t", user_name=None, added_by="o", now=NOW)
+    store.put(reel_store.build_youtube_record(youtube_api.to_video(video_resource("aaaaaaaaaaa")), NOW))
+
+    assert store.add_new(record) is True
+    assert store.add_new(record) is False
+    assert store.get("instagram#CuE2WNQs6vH")["permalink"] == record["permalink"]
+    assert [row["external_id"] for row in store.instagram_items()] == ["CuE2WNQs6vH"]
+    store.delete("instagram#CuE2WNQs6vH")
+    assert store.get("instagram#CuE2WNQs6vH") is None
