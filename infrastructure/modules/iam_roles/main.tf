@@ -1442,7 +1442,9 @@ resource "aws_iam_role_policy" "write_audit_log_dynamodb" {
 #   cognito-idp:AdminGetUser     — needed to verify the already-disabled state
 #   cognito-idp:ListUsers        — resolves the sub to the Cognito username
 #                                  (a Google account is Google_<id>; phase 16 F1.1)
-# All four actions are scoped to the exact Cognito user pool ARN.
+#   cognito-idp:AdminDisableProviderForUser — removes a Google link before the
+#                                  linked native user is deleted (phase 16 F1.3)
+# All five actions are scoped to the exact Cognito user pool ARN.
 # When cognito_user_pool_arn is empty (unit-test default), a wildcard fallback
 # is used so `terraform validate` passes in isolated module tests.
 # ===========================================================================
@@ -1471,6 +1473,8 @@ data "aws_iam_policy_document" "cognito_user_state_cognito" {
       "cognito-idp:AdminDeleteUser",
       "cognito-idp:AdminGetUser",
       "cognito-idp:ListUsers",
+      # Phase 16 F1.3: unlink a Google identity before deleting a linked native user.
+      "cognito-idp:AdminDisableProviderForUser",
     ]
     resources = [
       var.cognito_user_pool_arn != "" ? var.cognito_user_pool_arn : "arn:aws:cognito-idp:*:*:userpool/*",
@@ -1482,6 +1486,55 @@ resource "aws_iam_role_policy" "cognito_user_state_cognito" {
   name   = "cognito-user-state-cognito"
   role   = aws_iam_role.cognito_user_state.name
   policy = data.aws_iam_policy_document.cognito_user_state_cognito.json
+}
+
+# ===========================================================================
+# Role: cognito_pre_sign_up (phase 16 story F1.3)
+#
+# For the knotify-cognito-pre-sign-up Lambda (Cognito PreSignUp trigger).
+# Outside the VPC: it only calls the Cognito IDP public endpoint.
+#
+# Exactly three Cognito actions, on the exact user pool ARN:
+#   ListUsers                — find users by e-mail
+#   AdminLinkProviderForUser — link a Google identity to a confirmed native user
+#   AdminDeleteUser          — delete an UNCONFIRMED native user with the same e-mail
+#
+# Dependency cycle: the pool needs the Lambda ARN and this policy needs the pool
+# ARN.  Only the inline POLICY depends on the pool; the ROLE (and so the Lambda,
+# and so the pool's lambda_config) does not.  Same pattern as aurora_writer and
+# cognito_user_state.  When cognito_user_pool_arn is empty (isolated module test
+# default) a wildcard fallback is used so validate passes.
+# ===========================================================================
+
+resource "aws_iam_role" "cognito_pre_sign_up" {
+  name               = "knotify-${var.environment}-cognito-pre-sign-up"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "cognito_pre_sign_up_basic_execution" {
+  role       = aws_iam_role.cognito_pre_sign_up.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "cognito_pre_sign_up_cognito" {
+  statement {
+    sid    = "CognitoPreSignUpActions"
+    effect = "Allow"
+    actions = [
+      "cognito-idp:ListUsers",
+      "cognito-idp:AdminLinkProviderForUser",
+      "cognito-idp:AdminDeleteUser",
+    ]
+    resources = [
+      var.cognito_user_pool_arn != "" ? var.cognito_user_pool_arn : "arn:aws:cognito-idp:*:*:userpool/*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "cognito_pre_sign_up_cognito" {
+  name   = "cognito-pre-sign-up-cognito"
+  role   = aws_iam_role.cognito_pre_sign_up.name
+  policy = data.aws_iam_policy_document.cognito_pre_sign_up_cognito.json
 }
 
 # ===========================================================================

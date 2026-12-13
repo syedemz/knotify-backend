@@ -53,3 +53,12 @@ variable "cognito_domain_prefix" {
   type        = string
   default     = null
 }
+
+variable "pre_sign_up_lambda_arn" {
+  description = <<-EOT
+    ARN of the cognito_pre_sign_up Lambda function (phase 16 story F1.3). Wired
+    into lambda_config.pre_sign_up on the User Pool. Unqualified function ARN.
+    In dev/prod environments this is module.cognito_pre_sign_up.function_arn.
+  EOT
+  type        = string
+}

@@ -414,3 +414,136 @@ def test_given_malformed_sub_when_state_changed_then_raises_and_cognito_untouche
     mock_cognito.list_users.assert_not_called()
     mock_cognito.admin_disable_user.assert_not_called()
     mock_cognito.admin_delete_user.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Phase 16 F1.3: Google accounts
+# ---------------------------------------------------------------------------
+
+import json as _json  # noqa: E402
+
+_LINKED_NATIVE = "5d6e7f80-91a2-4b3c-8d4e-5f6071829304"
+
+
+def _identities(*google_ids):
+    return {
+        "UserAttributes": [
+            {"Name": "sub", "Value": _LINKED_NATIVE},
+            {
+                "Name": "identities",
+                "Value": _json.dumps(
+                    [{"userId": g, "providerName": "Google", "providerType": "Google"} for g in google_ids]
+                ),
+            },
+        ]
+    }
+
+
+def test_given_google_only_user_when_deleted_then_only_that_profile_is_deleted(mock_cognito):
+    from cognito_user_state import handler
+
+    mock_cognito.list_users.side_effect = None
+    mock_cognito.list_users.return_value = {"Users": [{"Username": _GOOGLE_USERNAME}]}
+
+    handler.handler(_make_event("delete", user_id=_GOOGLE_SUB), None)
+
+    mock_cognito.admin_delete_user.assert_called_once_with(
+        UserPoolId="eu-central-1_TESTPOOL", Username=_GOOGLE_USERNAME
+    )
+    mock_cognito.admin_disable_provider_for_user.assert_not_called()
+    mock_cognito.admin_get_user.assert_not_called()
+
+
+def test_given_google_user_already_gone_when_delete_raises_not_found_then_success(mock_cognito):
+    from cognito_user_state import handler
+
+    mock_cognito.list_users.side_effect = None
+    mock_cognito.list_users.return_value = {"Users": [{"Username": _GOOGLE_USERNAME}]}
+    mock_cognito.admin_delete_user.side_effect = _make_client_error("UserNotFoundException")
+
+    assert handler.handler(_make_event("delete", user_id=_GOOGLE_SUB), None)["mode"] == "delete"
+
+
+def test_given_native_user_without_link_when_deleted_then_no_unlink_calls(mock_cognito):
+    from cognito_user_state import handler
+
+    mock_cognito.admin_get_user.return_value = {"UserAttributes": [{"Name": "sub", "Value": "x"}]}
+
+    handler.handler(_make_event("delete", user_id=_LINKED_NATIVE), None)
+
+    mock_cognito.admin_disable_provider_for_user.assert_not_called()
+    mock_cognito.admin_delete_user.assert_called_once_with(
+        UserPoolId="eu-central-1_TESTPOOL", Username=_LINKED_NATIVE
+    )
+
+
+def test_given_native_user_linked_to_google_when_deleted_then_unlinked_profile_deleted_then_native_deleted(
+    mock_cognito,
+):
+    from cognito_user_state import handler
+
+    mock_cognito.admin_get_user.return_value = _identities("1134")
+    order = MagicMock()
+    order.attach_mock(mock_cognito.admin_disable_provider_for_user, "unlink")
+    order.attach_mock(mock_cognito.admin_delete_user, "delete")
+
+    handler.handler(_make_event("delete", user_id=_LINKED_NATIVE), None)
+
+    pool = "eu-central-1_TESTPOOL"
+    assert [c[0] for c in order.mock_calls] == ["unlink", "delete", "delete"]
+    mock_cognito.admin_disable_provider_for_user.assert_called_once_with(
+        UserPoolId=pool,
+        User={
+            "ProviderName": "Google",
+            "ProviderAttributeName": "Cognito_Subject",
+            "ProviderAttributeValue": "1134",
+        },
+    )
+    deletes = [c.kwargs["Username"] for c in mock_cognito.admin_delete_user.call_args_list]
+    assert deletes == ["Google_1134", _LINKED_NATIVE]
+
+
+def test_given_link_and_profile_already_gone_when_deleted_then_native_still_deleted(mock_cognito):
+    from cognito_user_state import handler
+
+    mock_cognito.admin_get_user.return_value = _identities("1134")
+    mock_cognito.admin_disable_provider_for_user.side_effect = _make_client_error(
+        "UserNotFoundException"
+    )
+
+    def delete(**kw):
+        if kw["Username"].startswith("Google_"):
+            raise _make_client_error("UserNotFoundException")
+
+    mock_cognito.admin_delete_user.side_effect = delete
+
+    handler.handler(_make_event("delete", user_id=_LINKED_NATIVE), None)
+
+    assert mock_cognito.admin_delete_user.call_args_list[-1].kwargs["Username"] == _LINKED_NATIVE
+
+
+def test_given_unlink_fails_when_deleted_then_raises_and_native_user_kept(mock_cognito):
+    from cognito_user_state import handler
+
+    mock_cognito.admin_get_user.return_value = _identities("1134")
+    mock_cognito.admin_disable_provider_for_user.side_effect = _make_client_error(
+        "InternalErrorException"
+    )
+
+    with pytest.raises(Exception):
+        handler.handler(_make_event("delete", user_id=_LINKED_NATIVE), None)
+
+    mock_cognito.admin_delete_user.assert_not_called()
+
+
+def test_given_native_user_linked_to_google_when_disabled_then_only_that_user_is_disabled(
+    mock_cognito,
+):
+    from cognito_user_state import handler
+
+    handler.handler(_make_event("disable", user_id=_LINKED_NATIVE), None)
+
+    mock_cognito.admin_disable_user.assert_called_once_with(
+        UserPoolId="eu-central-1_TESTPOOL", Username=_LINKED_NATIVE
+    )
+    mock_cognito.admin_disable_provider_for_user.assert_not_called()

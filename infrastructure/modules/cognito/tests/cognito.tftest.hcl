@@ -48,6 +48,7 @@ mock_provider "aws" {
 variables {
   post_confirmation_lambda_arn    = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-post-confirmation-sentinel"
   pre_token_generation_lambda_arn = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-token-generation-sentinel"
+  pre_sign_up_lambda_arn          = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-sign-up-sentinel"
 }
 
 # ---------------------------------------------------------------------------
@@ -894,5 +895,68 @@ run "google_enabled_app_client_oauth_settings" {
   assert {
     condition     = toset(aws_cognito_user_pool_client.app.explicit_auth_flows) == toset(["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"])
     error_message = "existing SRP login flows must be unchanged"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Phase 16 F1.3: pre_sign_up trigger
+# ---------------------------------------------------------------------------
+run "lambda_config_has_pre_sign_up_and_keeps_the_existing_triggers" {
+  command = plan
+
+  variables {
+    name                            = "knotify-test-user-pool"
+    environment                     = "test"
+    post_confirmation_lambda_arn    = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-post-confirmation-dev"
+    pre_token_generation_lambda_arn = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-token-generation-dev"
+    pre_sign_up_lambda_arn          = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-sign-up-dev"
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool.this.lambda_config[0].pre_sign_up == "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-sign-up-dev"
+    error_message = "lambda_config.pre_sign_up must equal var.pre_sign_up_lambda_arn"
+  }
+  assert {
+    condition     = aws_cognito_user_pool.this.lambda_config[0].post_confirmation == "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-post-confirmation-dev"
+    error_message = "post_confirmation trigger must stay wired"
+  }
+  assert {
+    condition     = aws_cognito_user_pool.this.lambda_config[0].pre_token_generation_config[0].lambda_arn == "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-token-generation-dev" && aws_cognito_user_pool.this.lambda_config[0].pre_token_generation_config[0].lambda_version == "V2_0"
+    error_message = "pre_token_generation V2_0 trigger must stay wired"
+  }
+}
+
+run "lambda_permission_pre_sign_up_cognito_principal_and_pool_source_arn" {
+  command = plan
+
+  variables {
+    name                   = "knotify-test-user-pool"
+    environment            = "test"
+    pre_sign_up_lambda_arn = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-sign-up-dev"
+  }
+
+  override_resource {
+    target          = aws_cognito_user_pool.this
+    override_during = plan
+    values = {
+      arn = "arn:aws:cognito-idp:eu-central-1:123456789012:userpool/eu-central-1_TestPoolId"
+    }
+  }
+
+  assert {
+    condition     = aws_lambda_permission.cognito_pre_sign_up_invoke.principal == "cognito-idp.amazonaws.com"
+    error_message = "principal must be cognito-idp.amazonaws.com"
+  }
+  assert {
+    condition     = aws_lambda_permission.cognito_pre_sign_up_invoke.action == "lambda:InvokeFunction"
+    error_message = "action must be lambda:InvokeFunction"
+  }
+  assert {
+    condition     = aws_lambda_permission.cognito_pre_sign_up_invoke.function_name == "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-sign-up-dev"
+    error_message = "permission must target the pre-sign-up Lambda"
+  }
+  assert {
+    condition     = aws_lambda_permission.cognito_pre_sign_up_invoke.source_arn == "arn:aws:cognito-idp:eu-central-1:123456789012:userpool/eu-central-1_TestPoolId"
+    error_message = "source_arn must be scoped to the user pool"
   }
 }

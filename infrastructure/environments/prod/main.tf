@@ -468,6 +468,36 @@ module "cognito_pre_token_generation" {
 }
 
 # ---------------------------------------------------------------------------
+# cognito_pre_sign_up Lambda - phase 16 story F1.3
+#
+# PreSignUp trigger: safe Google account linking (see the handler docstring).
+# Outside the VPC, 5 s timeout. Its role's policy needs the pool ARN, but the role
+# does not, so there is no cycle with module.cognito.
+# ---------------------------------------------------------------------------
+
+module "cognito_pre_sign_up" {
+  source = "../../modules/cognito_pre_sign_up"
+
+  function_name = "knotify-cognito-pre-sign-up-${var.environment}"
+  filename      = "${path.module}/../../../build/cognito_pre_sign_up.zip"
+  role_arn      = module.iam_roles.role_arns["cognito_pre_sign_up"]
+  layers        = [module.observability_layer.layer_arn]
+}
+
+# cognito_post_confirmation logs db_insert_failed and swallows the error, which
+# leaves a login with no profile row. Alarm on the first one.
+module "post_confirmation_insert_alarm" {
+  source = "../../modules/log_event_alarm"
+
+  alarm_name        = "knotify-cognito-post-confirmation-${var.environment}-db-insert-failed"
+  alarm_description = "cognito_post_confirmation could not insert the users row. That person can log in but has no profile. Check the Lambda logs for db_insert_failed and create the row."
+  log_group_name    = module.cognito_post_confirmation.log_group_name
+  log_message       = "db_insert_failed"
+  metric_namespace  = "Knotify/CognitoPostConfirmation"
+  metric_name       = "DbInsertFailed"
+}
+
+# ---------------------------------------------------------------------------
 # Cognito User Pool — story 4.1 / 4.2 / 4.3 / 4.4
 #
 # PROD NOTE: authored for `terraform plan`; apply gated per PROD_CUTOVER.md.
@@ -494,6 +524,9 @@ module "cognito" {
   # Wire the pre-token-generation trigger (story 4.4).
   # V2_0 trigger shape — requires AUDIT Advanced Security Mode (default).
   pre_token_generation_lambda_arn = module.cognito_pre_token_generation.function_arn
+
+  # Wire the pre-sign-up trigger (phase 16 story F1.3).
+  pre_sign_up_lambda_arn = module.cognito_pre_sign_up.function_arn
 
   # Google sign-in (story 16.F1.2) � prod: off until prod exists and has its own knotify/prod/google-oauth secret.
   # See docs/GOOGLE_SIGN_IN.md.

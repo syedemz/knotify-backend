@@ -32,6 +32,8 @@ output "role_arns" {
     write_audit_log = aws_iam_role.write_audit_log.arn
     # Story 9.3 — cognito_user_state IAM role (AdminDisableUser/AdminDeleteUser/AdminGetUser)
     cognito_user_state = aws_iam_role.cognito_user_state.arn
+    # Phase 16 F1.3 — cognito_pre_sign_up IAM role (ListUsers/AdminLinkProviderForUser/AdminDeleteUser)
+    cognito_pre_sign_up = aws_iam_role.cognito_pre_sign_up.arn
     # Story 9.4 — deactivate_chat_rooms IAM role (DynamoDB Query/UpdateItem/BatchWriteItem)
     deactivate_chat_rooms = aws_iam_role.deactivate_chat_rooms.arn
     # Story 9.6 — anonymize_chat_messages IAM role (DynamoDB Query/UpdateItem on ChatMessages)
