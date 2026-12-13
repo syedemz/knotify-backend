@@ -156,3 +156,9 @@ variable "supabase_username" {
   type        = string
   default     = ""
 }
+
+variable "require_identity_document" {
+  description = "Story 16.F3.2. When true, POST /v1/profile/selfie answers 409 document_required until the user has an uploaded identity document. Keep false until frontend 18.F3.1 is released so older app builds are not stranded."
+  type        = bool
+  default     = false
+}

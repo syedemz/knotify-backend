@@ -688,3 +688,102 @@ toggles (public, friends, avatar active, grant, has a photo). Whenever the viewe
 is not entitled to a clear photo, the response body must contain none of
 `ProfileImages/`, `Incoming/`, `Selfie/` or `clear_`, and no `gallery` key. A
 leak fails the build.
+
+## Identity document (story 16.F3.2)
+
+One identity document per user, uploaded as a PDF or a JPEG. It is stored in a
+separate, private bucket and is never served back: no endpoint returns a URL, an
+object key or the file. Later phases read it on the server (OCR, face match).
+A new upload replaces the earlier document; the earlier file is removed with
+every stored version.
+
+**Upload flow the app follows**
+
+1. `POST /v1/profile/identity-document` with the type and size of the file.
+2. Send the returned form to S3 (multipart POST, same as the gallery: all
+   `fields` first, `file` last). S3 rejects another content type or a file
+   outside 1 KB to 10 MB.
+3. `POST /v1/profile/identity-document/{documentId}/complete`. The server checks
+   the size and the first bytes against the declared type before it accepts.
+4. `GET /v1/profile/identity-document` any time to see `{ "status" }`.
+
+### POST /v1/profile/identity-document
+
+Request:
+
+```json
+{ "contentType": "application/pdf", "sizeBytes": 483201 }
+```
+
+- `contentType`: `application/pdf` or `image/jpeg`.
+- `sizeBytes`: exact size of the file in bytes, 1024 to 10485760. `complete`
+  rejects the file if the real size differs.
+
+Response `201`:
+
+```json
+{
+  "documentId": "7b0d3a52-6c1f-4f5e-9a35-0c1f7c1d2e11",
+  "upload": {
+    "url": "https://knotify-profile-validation-documents-dev-xxxx.s3.eu-central-1.amazonaws.com/",
+    "fields": { "Content-Type": "application/pdf", "key": "...", "policy": "...", "x-amz-signature": "..." }
+  },
+  "minBytes": 1024,
+  "maxBytes": 10485760,
+  "expiresAt": "2026-12-13T10:05:00+00:00"
+}
+```
+
+`upload` is the only URL this feature ever returns, and it is for writing. Send
+the `fields` exactly as given. The form is valid for 5 minutes. Asking again
+before `complete` discards the earlier unfinished upload (its `documentId` then
+answers `404`).
+
+Errors: `400 unsupported_content_type`, `400 invalid_size`, `400 invalid_json`,
+`400 body_must_be_object`, `404 user_not_found`.
+
+### POST /v1/profile/identity-document/{documentId}/complete
+
+No body. Response `200`:
+
+```json
+{ "status": "uploaded" }
+```
+
+Calling it again for a finished document also answers `200 { "status": "uploaded" }`.
+On success any earlier document of the user is deleted.
+
+Errors:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 404 | `not_found` | Unknown id, or an id that belongs to another user |
+| 409 | `upload_missing` | Nothing arrived in S3 yet; send the form, then call again |
+| 422 | `invalid_document` | Size differs from `sizeBytes`, or the first bytes do not match the type (a renamed `.exe` sent as PDF). The file and the record are deleted; start again from step 1 |
+
+### GET /v1/profile/identity-document
+
+Response `200`, only the status:
+
+```json
+{ "status": "uploaded" }
+```
+
+`status` is `none` (never started), `pending` (a form was issued, no accepted
+file yet) or `uploaded` (an accepted document exists; a replacement in progress
+does not change this).
+
+### Changed: POST /v1/profile/selfie
+
+Returns `409` when the document is required and missing:
+
+```json
+{ "error": "document_required" }
+```
+
+This only happens when the server setting `require_identity_document` is on. It
+is off by default and is switched on once the app version with the document step
+(frontend 18.F3.1) is released, so older builds are not blocked. The app should
+upload and complete the document before it asks for a selfie upload URL, and
+treat `409 document_required` as "send the user back to the document step".
+`POST /v1/profile/photos` is not affected.

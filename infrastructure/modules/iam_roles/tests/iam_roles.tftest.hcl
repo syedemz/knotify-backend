@@ -2421,6 +2421,14 @@ run "uploads_writer_identity_documents_policy_is_scoped_to_the_bucket_and_key" {
   }
 
   assert {
+    condition = alltrue([
+      contains(flatten([for s in data.aws_iam_policy_document.uploads_writer_identity_documents.statement : tolist(s.actions)]), "s3:DeleteObjectVersion"),
+      contains(flatten([for s in data.aws_iam_policy_document.uploads_writer_identity_documents.statement : tolist(s.actions)]), "s3:ListBucketVersions"),
+    ])
+    error_message = "Replacing a document must be able to list and delete every version of its key (story 16.F3.2)"
+  }
+
+  assert {
     condition = contains(
       flatten([for s in data.aws_iam_policy_document.uploads_writer_identity_documents.statement : s.resources]),
       "arn:aws:kms:eu-central-1:123456789012:key/11111111-2222-3333-4444-555555555555"

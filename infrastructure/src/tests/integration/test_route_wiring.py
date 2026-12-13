@@ -67,6 +67,11 @@ Routes under test (20 total, enumerated from dev/main.tf):
     GET   /v1/profile/photo-settings
     PATCH /v1/profile/photo-settings
 
+  16.F3.2 / identity documents (3 routes, uploads Lambda):
+    POST /v1/profile/identity-document
+    GET  /v1/profile/identity-document
+    POST /v1/profile/identity-document/{documentId}/complete
+
 NOTE (drift advisory — 2026-06-10):
   Dev infrastructure is currently destroyed. These tests are authored and
   committed so CI can run them on the next terraform apply. Until that apply
@@ -159,6 +164,10 @@ _EXPECTED_ROUTE_KEYS: frozenset[str] = frozenset(
         # story 16.F2.4 — photo privacy settings
         "GET /v1/profile/photo-settings",
         "PATCH /v1/profile/photo-settings",
+        # story 16.F3.2 � identity documents
+        "POST /v1/profile/identity-document",
+        "GET /v1/profile/identity-document",
+        "POST /v1/profile/identity-document/{documentId}/complete",
     ]
 )
 

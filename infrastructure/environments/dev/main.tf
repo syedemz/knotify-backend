@@ -1918,6 +1918,9 @@ module "uploads" {
     FEMALE_BUCKET_NAME = module.s3.female_bucket_name
     # Identity-document bucket — story 16.F3.1
     DOCUMENT_BUCKET_NAME = module.identity_documents.bucket_name
+    # Selfie gate � story 16.F3.2. "true" makes POST /v1/profile/selfie answer
+    # 409 document_required until the user has an uploaded identity document.
+    REQUIRE_IDENTITY_DOCUMENT = tostring(var.require_identity_document)
     # CloudFront signed-URL config — story 15.F1.6
     MALE_CF_DOMAIN               = module.photos_cloudfront.male_cf_domain
     FEMALE_CF_DOMAIN             = module.photos_cloudfront.female_cf_domain
@@ -1954,6 +1957,32 @@ resource "aws_apigatewayv2_route" "post_profile_photos" {
 resource "aws_apigatewayv2_route" "post_profile_selfie" {
   api_id             = module.api_gateway.api_id
   route_key          = "POST /v1/profile/selfie"
+  target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# Identity documents (story 16.F3.2): same uploads Lambda; the permission below
+# already covers /v1/profile* so it needs no change.
+resource "aws_apigatewayv2_route" "post_identity_document" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/profile/identity-document"
+  target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "get_identity_document" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/profile/identity-document"
+  target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "post_identity_document_complete" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/profile/identity-document/{documentId}/complete"
   target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
   authorization_type = "JWT"
   authorizer_id      = module.api_gateway.authorizer_id

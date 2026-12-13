@@ -2000,7 +2000,10 @@ resource "aws_iam_role_policy" "uploads_writer_s3_put" {
 # with access: it signs presigned POSTs into Incoming/, reads the first bytes
 # of the upload, copies it to its final key, and deletes the Incoming copy and
 # the user's earlier document (story 16.F3.2). ListBucket is granted only so a
-# missing upload answers NoSuchKey instead of AccessDenied. The KMS key is the
+# missing upload answers NoSuchKey instead of AccessDenied. The bucket is
+# versioned, so replacing a document lists the key's versions
+# (ListBucketVersions) and removes each one (DeleteObjectVersion); a plain delete
+# would leave a readable noncurrent version. The KMS key is the
 # bucket's own key; no other role is granted it.
 data "aws_iam_policy_document" "uploads_writer_identity_documents" {
   statement {
@@ -2010,6 +2013,7 @@ data "aws_iam_policy_document" "uploads_writer_identity_documents" {
       "s3:GetObject",
       "s3:PutObject",
       "s3:DeleteObject",
+      "s3:DeleteObjectVersion",
     ]
     resources = [
       var.identity_documents_bucket_arn != "" ? "${var.identity_documents_bucket_arn}/*" : "arn:aws:s3:::knotify-profile-validation-documents-*/*",
@@ -2019,7 +2023,7 @@ data "aws_iam_policy_document" "uploads_writer_identity_documents" {
   statement {
     sid       = "IdentityDocumentBucketList"
     effect    = "Allow"
-    actions   = ["s3:ListBucket"]
+    actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
     resources = [var.identity_documents_bucket_arn != "" ? var.identity_documents_bucket_arn : "arn:aws:s3:::knotify-profile-validation-documents-*"]
   }
 
