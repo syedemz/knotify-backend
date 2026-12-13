@@ -1913,6 +1913,50 @@ module "news_ingest" {
 }
 
 # ---------------------------------------------------------------------------
+# news_reader Lambda - story 16.F5.2
+#
+# One route: GET /v1/news (JWT authorizer). Reads the NewsArticles table with
+# dynamodb:Query only (news_reader role). Placed in the VPC like push_tokens,
+# to reach the DynamoDB endpoint; local.db_vpc_config is null with Supabase.
+# No layers.
+# ---------------------------------------------------------------------------
+
+module "news_reader" {
+  source = "../../modules/news_reader"
+
+  function_name = "knotify-news-reader-${var.environment}"
+  filename      = "${path.module}/../../../build/news_reader.zip"
+  role_arn      = module.iam_roles.role_arns["news_reader"]
+  table_name    = module.dynamodb.news_articles_table_name
+  vpc_config    = local.db_vpc_config
+}
+
+resource "aws_apigatewayv2_integration" "news_reader" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.news_reader.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "get_news" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/news"
+  target             = "integrations/${aws_apigatewayv2_integration.news_reader.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# source_arn uses api_execution_arn (NOT default_stage_arn) per hotfix #86.
+resource "aws_lambda_permission" "news_reader_api_gateway" {
+  statement_id  = "AllowNewsReaderAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.news_reader.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/news"
+}
+
+# ---------------------------------------------------------------------------
 # knotify-notifications Lambda — story 15.F2.2 (prod mirror)
 #
 # PROD NOTE: authored for `terraform plan`; apply gated per PROD_CUTOVER.md.

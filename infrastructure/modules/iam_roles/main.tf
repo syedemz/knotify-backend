@@ -2259,6 +2259,49 @@ resource "aws_iam_role_policy" "news_ingest_dynamodb" {
 }
 
 # ===========================================================================
+# Role: news_reader (story 16.F5.2)
+#
+# For the news_reader Lambda behind GET /v1/news. Reads the NewsArticles table
+# and nothing else: no Postgres, no secrets, no other table, no writes.
+#
+# In the VPC (private subnets + lambda SG) to reach the DynamoDB gateway
+# endpoint, same as push_tokens; vpc_config is null with Supabase.
+#
+# DynamoDB, NewsArticles only:
+#   dynamodb:Query - the last 7 days of one category (no GSI, so the table ARN
+#                    is enough)
+# ===========================================================================
+
+resource "aws_iam_role" "news_reader" {
+  name               = "knotify-${var.environment}-news-reader"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "news_reader_vpc_access" {
+  role       = aws_iam_role.news_reader.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+data "aws_iam_policy_document" "news_reader_dynamodb" {
+  statement {
+    sid    = "NewsArticlesQuery"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+    ]
+    resources = [
+      var.news_articles_table_arn != "" ? var.news_articles_table_arn : "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/NewsArticles",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "news_reader_dynamodb" {
+  name   = "news-reader-dynamodb"
+  role   = aws_iam_role.news_reader.name
+  policy = data.aws_iam_policy_document.news_reader_dynamodb.json
+}
+
+# ===========================================================================
 # Role: notifications_reader (story 15.F2.2)
 #
 # Also reads the app_user Postgres credential (secretsmanager:GetSecretValue)

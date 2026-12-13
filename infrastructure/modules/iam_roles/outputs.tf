@@ -50,6 +50,9 @@ output "role_arns" {
     photos_writer = aws_iam_role.photos_writer.arn
     # Story 16.F5.1 — news_ingest IAM role (DynamoDB Query + PutItem on NewsArticles)
     news_ingest = aws_iam_role.news_ingest.arn
+
+    # Story 16.F5.2 — news_reader IAM role (DynamoDB Query on NewsArticles only)
+    news_reader = aws_iam_role.news_reader.arn
     # Story 15.F2.2 — notifications_reader IAM role (DynamoDB Query + UpdateItem on Notifications)
     notifications_reader = aws_iam_role.notifications_reader.arn
     # Story 15.F4.3 — can_request_reader IAM role (Postgres read-only via app_user credential)

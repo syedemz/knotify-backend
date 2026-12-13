@@ -2528,3 +2528,76 @@ run "role_arns_output_contains_news_ingest" {
     error_message = "role_arns[news_ingest] must be wired to aws_iam_role.news_ingest.arn"
   }
 }
+
+# ---------------------------------------------------------------------------
+# news_reader role tests - story 16.F5.2
+# ---------------------------------------------------------------------------
+
+run "news_reader_can_only_query_the_news_table" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    news_articles_table_arn       = "arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.news_reader_dynamodb.statement) == 1
+      && one(data.aws_iam_policy_document.news_reader_dynamodb.statement).actions == toset(["dynamodb:Query"])
+      && one(data.aws_iam_policy_document.news_reader_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"])
+    )
+    error_message = "news_reader may only Query the exact NewsArticles table ARN"
+  }
+}
+
+run "news_reader_table_falls_back_to_the_exact_table_name_not_a_wildcard" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = one(data.aws_iam_policy_document.news_reader_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"])
+    error_message = "without an explicit ARN the role must still name the table, never use a wildcard"
+  }
+}
+
+run "news_reader_carries_vpc_access_and_one_dynamodb_inline_policy" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.news_reader_vpc_access.role == "knotify-test-news-reader" && aws_iam_role_policy.news_reader_dynamodb.name == "news-reader-dynamodb"
+    error_message = "news_reader must carry VPC access and one DynamoDB inline policy"
+  }
+}
+
+run "role_arns_output_contains_news_reader" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.news_reader
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-news-reader"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["news_reader"] == "arn:aws:iam::123456789012:role/knotify-test-news-reader"
+    error_message = "role_arns[news_reader] must be wired to aws_iam_role.news_reader.arn"
+  }
+}

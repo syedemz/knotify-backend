@@ -787,3 +787,88 @@ is off by default and is switched on once the app version with the document step
 upload and complete the document before it asks for a selfie upload URL, and
 treat `409 document_required` as "send the user back to the document step".
 `POST /v1/profile/photos` is not affected.
+
+## News (story 16.F5.2)
+
+A mixed, fresh feed of article headlines for the Home screen. The server never
+stores or returns the article text: each item is a title, a short snippet, the
+source name, an image address (when the publisher gave one) and the link to the
+publisher's page, which the app opens in the browser. Articles come from the
+hourly ingest in `docs/NEWS_INGEST.md`.
+
+### GET /v1/news
+
+Query parameters:
+
+| Name | Required | Rule |
+|------|----------|------|
+| `category` | yes | `kashmir` or `international`. |
+| `seed` | no | 1 to 64 characters from `A-Z a-z 0-9 _ -`. Same seed, same order; a new seed, a new order. Left out on the first request, the server picks one and keeps it inside `next_cursor`. |
+| `cursor` | no | The `next_cursor` of the previous page, passed back unchanged. Never build or read it; its format may change. |
+| `limit` | no | 1 to 30, default 20. |
+
+Response `200`:
+
+```json
+{
+  "articles": [
+    {
+      "id": "9f2c0c1d5a7e4b3c8d6e1f0a2b3c4d5e",
+      "title": "Snowfall expected in Gulmarg this week",
+      "snippet": "Forecasters say the first heavy snowfall of the season ...",
+      "source": "Greater Kashmir",
+      "image_url": "https://example.com/images/gulmarg.jpg",
+      "url": "https://example.com/news/gulmarg-snowfall",
+      "published_at": "2026-12-13T08:15:00Z"
+    }
+  ],
+  "next_cursor": "eyJ2IjoxLCJjIjoia2FzaG1pciIs..."
+}
+```
+
+- `image_url` is `null` when the publisher gave no image (about half of the
+  Kashmir sources). Show a placeholder.
+- `next_cursor` is `null` on the last page. Stop asking then.
+- `id` is stable for an article. Use it as the list key.
+
+How the order is built:
+
+1. Articles are grouped by age: under 6 hours, 6 to 24 hours, 24 to 48 hours.
+   Groups keep that order, freshest first.
+2. Inside a group the articles are shuffled with the seed.
+3. Two neighbours never share a source when that can be avoided, also across a
+   group boundary.
+4. With fewer than 20 articles from the last 48 hours, articles up to 7 days old
+   follow as a last group.
+
+Scrolling rules the app can rely on:
+
+- Pages of one scroll never repeat an article and never skip one. The cursor
+  holds a snapshot time, and articles published after it are not part of that
+  scroll; they appear when the app starts a new one.
+- To refresh ("pull to refresh"), start again without a cursor and with a new
+  seed. Keep the same seed only while following `next_cursor`.
+- A cursor works for 24 hours. After that the answer is `400 cursor_expired`:
+  start again without a cursor.
+- A first page can be up to 5 minutes behind the publisher (the server keeps
+  each category in memory for 5 minutes).
+
+Errors (all `{ "error": "<code>" }`):
+
+| Status | Code | When |
+|--------|------|------|
+| 400 | `invalid_category` | `category` missing or not one of the two values. |
+| 400 | `invalid_limit` | `limit` is not a whole number from 1 to 30. |
+| 400 | `invalid_seed` | `seed` is empty, longer than 64 characters or has other characters. |
+| 400 | `invalid_cursor` | The cursor is damaged or edited, belongs to the other category, or `seed` differs from the seed inside it. |
+| 400 | `cursor_expired` | The cursor is older than 24 hours. |
+| 401 | (gateway) | No valid access token. |
+| 503 | `news_unavailable` | The news table could not be read. Retry later. |
+
+Examples:
+
+```
+GET /v1/news?category=kashmir&seed=a1b2c3&limit=20
+GET /v1/news?category=kashmir&seed=a1b2c3&limit=20&cursor=<next_cursor from the page above>
+GET /v1/news?category=international
+```

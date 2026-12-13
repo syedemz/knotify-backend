@@ -166,6 +166,8 @@ package-all:
 	$(MAKE) package FUNC=can_request
 	@echo "[package-all] Building news_ingest function ..."
 	$(MAKE) package FUNC=news_ingest
+	@echo "[package-all] Building news_reader function ..."
+	$(MAKE) package FUNC=news_reader
 	@echo "[package-all] Done — all artifacts in $(BUILD_DIR)/"
 
 # ---------------------------------------------------------------------------
