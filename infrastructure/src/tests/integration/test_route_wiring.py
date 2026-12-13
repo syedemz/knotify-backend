@@ -54,6 +54,15 @@ Routes under test (20 total, enumerated from dev/main.tf):
     POST /v1/profile/photos
     POST /v1/profile/selfie
 
+  16.F2.3 / photos gallery (7 routes):
+    POST   /v1/profile/gallery
+    GET    /v1/profile/gallery
+    DELETE /v1/profile/gallery
+    POST   /v1/profile/gallery/{photoId}/complete
+    GET    /v1/profile/gallery/{photoId}
+    DELETE /v1/profile/gallery/{photoId}
+    PUT    /v1/profile/gallery/{photoId}/main
+
 NOTE (drift advisory — 2026-06-10):
   Dev infrastructure is currently destroyed. These tests are authored and
   committed so CI can run them on the next terraform apply. Until that apply
@@ -132,6 +141,14 @@ _EXPECTED_ROUTE_KEYS: frozenset[str] = frozenset(
         # story 15.F1.5 — uploads
         "POST /v1/profile/photos",
         "POST /v1/profile/selfie",
+        # story 16.F2.3 — photo gallery
+        "POST /v1/profile/gallery",
+        "GET /v1/profile/gallery",
+        "DELETE /v1/profile/gallery",
+        "POST /v1/profile/gallery/{photoId}/complete",
+        "GET /v1/profile/gallery/{photoId}",
+        "DELETE /v1/profile/gallery/{photoId}",
+        "PUT /v1/profile/gallery/{photoId}/main",
     ]
 )
 

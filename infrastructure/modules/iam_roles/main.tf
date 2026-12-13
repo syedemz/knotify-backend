@@ -1993,6 +1993,121 @@ resource "aws_iam_role_policy" "uploads_writer_cf_signing_keys" {
 }
 
 # ===========================================================================
+# Role: photos_writer (story 16.F2.3)
+#
+# For the knotify-photos Lambda: the profile photo gallery API and, in the same
+# function, the background photo processing.
+#
+# Permissions:
+#   - VPC access (ENI attachment), same as every domain Lambda
+#   - GetSecretValue on the app_user credential (users / user_photos access)
+#   - GetSecretValue on the CloudFront signing keys (clear URLs for the owner)
+#   - S3 object access on both photo buckets: PutObject (presigned POST signing,
+#     variants, main copy), GetObject (read the original, copy source),
+#     DeleteObject (original, variants, main folder). ListBucket is granted
+#     only so a missing original answers NoSuchKey instead of AccessDenied;
+#     the handler never lists.
+#   - lambda:InvokeFunction on its own function: `complete` starts the
+#     processing with an asynchronous self-invoke. The ARN is built from the
+#     deterministic function name; a reference to the function would be a
+#     dependency cycle (function -> role -> function).
+# ===========================================================================
+
+resource "aws_iam_role" "photos_writer" {
+  name               = "knotify-${var.environment}-photos-writer"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "photos_writer_vpc_access" {
+  role       = aws_iam_role.photos_writer.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+data "aws_iam_policy_document" "photos_writer_secrets" {
+  statement {
+    sid    = "ReadAppUserCredential"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+    ]
+    resources = [
+      "${local.sm_arn_prefix}:secret:knotify-${var.environment}-app-user-credential-*",
+    ]
+  }
+
+  statement {
+    sid    = "ReadCFSigningKeys"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+    ]
+    resources = [
+      var.male_cf_signing_key_secret_arn != "" ? var.male_cf_signing_key_secret_arn : "${local.sm_arn_prefix}:secret:knotify-*/cf-signing-key-male-*",
+      var.female_cf_signing_key_secret_arn != "" ? var.female_cf_signing_key_secret_arn : "${local.sm_arn_prefix}:secret:knotify-*/cf-signing-key-female-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "photos_writer_secrets" {
+  name   = "photos-writer-secrets"
+  role   = aws_iam_role.photos_writer.name
+  policy = data.aws_iam_policy_document.photos_writer_secrets.json
+}
+
+data "aws_iam_policy_document" "photos_writer_s3" {
+  statement {
+    sid    = "PhotoObjects"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+    ]
+    resources = [
+      var.male_photo_bucket_arn != "" ? "${var.male_photo_bucket_arn}/*" : "arn:aws:s3:::knotify-photos-male-*/*",
+      var.female_photo_bucket_arn != "" ? "${var.female_photo_bucket_arn}/*" : "arn:aws:s3:::knotify-photos-female-*/*",
+    ]
+  }
+
+  statement {
+    sid    = "PhotoBucketsList"
+    effect = "Allow"
+    actions = [
+      "s3:ListBucket",
+    ]
+    resources = [
+      var.male_photo_bucket_arn != "" ? var.male_photo_bucket_arn : "arn:aws:s3:::knotify-photos-male-*",
+      var.female_photo_bucket_arn != "" ? var.female_photo_bucket_arn : "arn:aws:s3:::knotify-photos-female-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "photos_writer_s3" {
+  name   = "photos-writer-s3"
+  role   = aws_iam_role.photos_writer.name
+  policy = data.aws_iam_policy_document.photos_writer_s3.json
+}
+
+data "aws_iam_policy_document" "photos_writer_self_invoke" {
+  statement {
+    sid    = "InvokeOwnFunctionAsync"
+    effect = "Allow"
+    actions = [
+      "lambda:InvokeFunction",
+    ]
+    resources = [
+      "arn:${data.aws_partition.current.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:knotify-photos-${var.environment}",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "photos_writer_self_invoke" {
+  name   = "photos-writer-self-invoke"
+  role   = aws_iam_role.photos_writer.name
+  policy = data.aws_iam_policy_document.photos_writer_self_invoke.json
+}
+
+# ===========================================================================
 # Role: notifications_reader (story 15.F2.2)
 #
 # Also reads the app_user Postgres credential (secretsmanager:GetSecretValue)

@@ -1915,6 +1915,51 @@ resource "aws_lambda_permission" "uploads_api_gateway" {
 }
 
 # ---------------------------------------------------------------------------
+# knotify-photos Lambda — story 16.F2.3
+#
+# Photo gallery: POST/GET/DELETE /v1/profile/gallery and the per-photo
+# complete / status / delete / set-main routes. The same function processes
+# uploaded photos in the background (asynchronous self-invoke).
+#
+# The legacy POST /v1/profile/photos route above stays on the uploads Lambda
+# until story 16.F7.3.
+# ---------------------------------------------------------------------------
+
+module "photos" {
+  source = "../../modules/photos_gallery"
+
+  environment = var.environment
+  filename    = "${path.module}/../../../build/photos.zip"
+  role_arn    = module.iam_roles.role_arns["photos_writer"]
+
+  layers = [
+    module.observability_layer.layer_arn,
+    module.db_layer.layer_arn,
+    module.image_layer.layer_arn,
+  ]
+
+  vpc_config = local.db_vpc_config
+
+  environment_variables = merge(local.db_env_vars, {
+    DB_SECRET_NAME     = "knotify-${var.environment}-app-user-credential"
+    EDGE_SECRET        = module.cloudfront.edge_secret
+    MALE_BUCKET_NAME   = module.s3.male_bucket_name
+    FEMALE_BUCKET_NAME = module.s3.female_bucket_name
+    # CloudFront signed-URL config (same as the uploads Lambda)
+    MALE_CF_DOMAIN               = module.photos_cloudfront.male_cf_domain
+    FEMALE_CF_DOMAIN             = module.photos_cloudfront.female_cf_domain
+    MALE_CF_KEY_PAIR_ID          = module.photos_cloudfront.male_cf_key_pair_id
+    FEMALE_CF_KEY_PAIR_ID        = module.photos_cloudfront.female_cf_key_pair_id
+    MALE_CF_SIGNING_KEY_SECRET   = module.photos_cloudfront.male_cf_signing_key_secret_name
+    FEMALE_CF_SIGNING_KEY_SECRET = module.photos_cloudfront.female_cf_signing_key_secret_name
+  })
+
+  api_id            = module.api_gateway.api_id
+  api_execution_arn = module.api_gateway.api_execution_arn
+  authorizer_id     = module.api_gateway.authorizer_id
+}
+
+# ---------------------------------------------------------------------------
 # knotify-notifications Lambda — story 15.F2.2
 #
 # Handles two routes:

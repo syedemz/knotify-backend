@@ -1,6 +1,6 @@
 {
-  "_comment": "Type guard for the knotify Postgres schema. Updated after each migration that touches column shapes. Consumers import this to validate runtime query results against the declared column set. Generated from migrations 0000-0026.",
-  "version": "0026",
+  "_comment": "Type guard for the knotify Postgres schema. Updated after each migration that touches column shapes. Consumers import this to validate runtime query results against the declared column set. Generated from migrations 0000-0027.",
+  "version": "0027",
   "tables": {
     "users": {
       "columns": {
@@ -83,14 +83,17 @@
         "user_id":    { "type": "uuid",        "nullable": false, "references": "users.user_id", "on_delete": "cascade" },
         "status":     { "type": "text",        "nullable": false, "default": "pending", "allowed": ["pending", "processing", "ready", "failed"] },
         "is_main":    { "type": "boolean",     "nullable": false, "default": false },
-        "created_at": { "type": "timestamptz", "nullable": false }
+        "created_at": { "type": "timestamptz", "nullable": false },
+        "processing_started_at": { "type": "timestamptz", "nullable": true, "added_in": "0027" },
+        "error":      { "type": "text",        "nullable": true, "added_in": "0027" }
       },
       "indexes": {
         "idx_user_photos_one_main_per_user": { "type": "btree", "columns": ["user_id"], "unique": true, "partial": "is_main" },
         "idx_user_photos_user_id":           { "type": "btree", "columns": ["user_id"] }
       },
       "checks": {
-        "user_photos_main_must_be_ready": { "expression": "NOT is_main OR status = 'ready'" }
+        "user_photos_main_must_be_ready": { "expression": "NOT is_main OR status = 'ready'" },
+        "user_photos_error_only_when_failed": { "expression": "error IS NULL OR status = 'failed'", "added_in": "0027" }
       }
     },
     "photo_access_grants": {

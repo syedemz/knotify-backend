@@ -2267,3 +2267,87 @@ run "aurora_writer_photo_buckets_head_scoped_to_both_buckets_read_only" {
     error_message = "photo-bucket policy must be read-only (GetObject + ListBucket) on exactly the two photo buckets"
   }
 }
+
+# ---------------------------------------------------------------------------
+# photos_writer role tests — story 16.F2.3
+# ---------------------------------------------------------------------------
+
+run "photos_writer_role_exists_with_vpc_access" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.photos_writer_vpc_access.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+    error_message = "photos_writer must attach AWSLambdaVPCAccessExecutionRole"
+  }
+}
+
+run "photos_writer_s3_is_scoped_to_the_two_photo_buckets" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_photo_bucket_arn         = "arn:aws:s3:::knotify-photos-male-test"
+    female_photo_bucket_arn       = "arn:aws:s3:::knotify-photos-female-test"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.photos_writer_s3.statement) == 2
+      && alltrue([
+        for st in data.aws_iam_policy_document.photos_writer_s3.statement :
+        length(st.resources) == 2 && !contains(st.resources, "*")
+      ])
+      && alltrue([
+        for a in flatten([for st in data.aws_iam_policy_document.photos_writer_s3.statement : st.actions]) :
+        contains(["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"], a)
+      ])
+    )
+    error_message = "photos_writer S3 access must be limited to object get/put/delete and bucket list on exactly the two photo buckets"
+  }
+}
+
+run "photos_writer_can_only_invoke_its_own_function" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.photos_writer_self_invoke.statement) == 1
+      && one(data.aws_iam_policy_document.photos_writer_self_invoke.statement).actions == toset(["lambda:InvokeFunction"])
+      && one(data.aws_iam_policy_document.photos_writer_self_invoke.statement).resources == toset(["arn:aws:lambda:eu-central-1:123456789012:function:knotify-photos-test"])
+    )
+    error_message = "photos_writer may invoke only the knotify-photos-test function"
+  }
+}
+
+run "role_arns_output_contains_photos_writer" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.photos_writer
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-photos-writer"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["photos_writer"] == "arn:aws:iam::123456789012:role/knotify-test-photos-writer"
+    error_message = "role_arns[photos_writer] must be wired to aws_iam_role.photos_writer.arn"
+  }
+}
