@@ -1,0 +1,34 @@
+{
+  "kind": "youtube#channelListResponse",
+  "items": [
+    {
+      "id": "UCnewnewnewnewnewnewnew0",
+      "snippet": {
+        "title": "Funny Kash",
+        "customUrl": "@funnykash"
+      },
+      "statistics": {
+        "subscriberCount": "5400"
+      }
+    },
+    {
+      "id": "UCnewtwonewtwonewtwonew2",
+      "snippet": {
+        "title": "Kahwa Corner",
+        "customUrl": "@kahwacorner"
+      },
+      "statistics": {
+        "hiddenSubscriberCount": true
+      }
+    },
+    {
+      "id": "UCnohandlenohandlenohan1",
+      "snippet": {
+        "title": "Old Channel"
+      },
+      "statistics": {
+        "subscriberCount": "10"
+      }
+    }
+  ]
+}

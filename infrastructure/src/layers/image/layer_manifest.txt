@@ -1,0 +1,8 @@
+# knotify-image layer — package manifest
+#
+# Distribution names provided by this layer, so `make package` keeps them out
+# of a function's own zip. Same convention as the db layer's manifest.
+#
+# Lines starting with "#" and blank lines are ignored.
+
+Pillow

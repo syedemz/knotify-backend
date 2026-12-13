@@ -17,3 +17,16 @@ import os
 _layer_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _layer_root not in sys.path:
     sys.path.insert(0, _layer_root)
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_signer_cache():
+    """The signer cache is per cold start; every test starts cold."""
+    from knotify_obs import _sign_url
+
+    _sign_url._clear_signer_cache()
+    yield
+    _sign_url._clear_signer_cache()

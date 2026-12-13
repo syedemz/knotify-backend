@@ -14,14 +14,21 @@ What it does:
   2. Reads the union of layer manifests from
        src-root/layers/observability/layer_manifest.txt
        src-root/layers/db/layer_manifest.txt
+       src-root/layers/image/layer_manifest.txt
      to determine which distribution names are already present at Lambda
      runtime via the attached layers.
   3. If src-root/functions/<func>/requirements.txt exists, strips any
      layer-provided package from it and pip-installs the remainder into
      a temporary staging directory (build-dir/<func>/).
-  4. Copies all *.py source files from src-root/functions/<func>/ into
-     the staging directory, excluding the tests/ subdirectory and
-     __pycache__ directories.
+  4. Copies all *.py source files and *.json data files from
+     src-root/functions/<func>/ into the staging directory, excluding the
+     tests/ subdirectory and __pycache__ directories. (news_ingest reads its
+     reviewed feed list news_feeds.json at runtime.)
+  4b. If src-root/functions/<func>/shared_modules.txt exists, copies each module
+     it lists (one file name per line) from src-root/shared/ into the staging
+     directory next to the function's own files (safe_fetch.py is shared by
+     news_ingest and reels_ingest this way). A listed module that does not
+     exist fails the build.
   5. For each --include-dir SRC:DEST[:REGEX] argument, copies matching
      files from SRC into build-dir/<func>/DEST/.  REGEX defaults to
      match all files when omitted.  Used by db_migrator to bundle
@@ -102,6 +109,15 @@ def _filter_requirements(
         else:
             filtered.append(line)
     return filtered
+
+
+def _load_shared_module_names(path: Path) -> list[str]:
+    """File names listed in a function's shared_modules.txt (blank and # lines skipped)."""
+    return [
+        line.strip()
+        for line in path.read_text().splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -218,6 +234,7 @@ def build(
     for manifest_path in [
         src_root / "layers" / "observability" / "layer_manifest.txt",
         src_root / "layers" / "db" / "layer_manifest.txt",
+        src_root / "layers" / "image" / "layer_manifest.txt",
     ]:
         loaded = _load_manifest(manifest_path)
         if loaded:
@@ -264,8 +281,10 @@ def build(
     # ------------------------------------------------------------------
     # Copy Python source files (excluding tests/ and __pycache__)
     # ------------------------------------------------------------------
-    print("[build_package]   Copying source files (excluding tests/) ...")
-    for src_file in sorted(func_dir.rglob("*.py")):
+    print("[build_package]   Copying source and data files (excluding tests/) ...")
+    for src_file in sorted(func_dir.rglob("*")):
+        if src_file.suffix not in (".py", ".json"):
+            continue
         relative = src_file.relative_to(func_dir)
         parts = relative.parts
         # Exclude tests/ and __pycache__
@@ -275,6 +294,23 @@ def build(
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src_file, dest)
         print(f"[build_package]     {relative}")
+
+    # ------------------------------------------------------------------
+    # Copy shared modules listed in shared_modules.txt
+    # ------------------------------------------------------------------
+    shared_list = func_dir / "shared_modules.txt"
+    if shared_list.exists():
+        print("[build_package]   Copying shared modules ...")
+        for module_name in _load_shared_module_names(shared_list):
+            shared_file = src_root / "shared" / module_name
+            if not shared_file.is_file():
+                print(
+                    f"ERROR: shared module listed in {shared_list} does not exist: {shared_file}",
+                    file=sys.stderr,
+                )
+                return 1
+            shutil.copy2(shared_file, staging / module_name)
+            print(f"[build_package]     shared/{module_name}")
 
     # ------------------------------------------------------------------
     # Copy extra files from include_dirs (M-new-1)

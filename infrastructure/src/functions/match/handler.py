@@ -73,7 +73,13 @@ import urllib.parse
 from typing import Any
 
 import knotify_db
-from knotify_obs import block_filter, init_logger, require_profile_complete, with_edge_secret
+from knotify_obs import (
+    block_filter,
+    init_logger,
+    photo_visibility,
+    require_profile_complete,
+    with_edge_secret,
+)
 from knotify_obs.reference_enums import EDUCATION_LEVEL_ORDINALS
 
 # ---------------------------------------------------------------------------
@@ -113,7 +119,6 @@ _SEARCH_RESULT_COLS = (
     "u.user_id, u.username, u.age, u.religion, "
     "u.current_residence_country, u.resident_country_code, "
     "u.current_residence_city, u.job_title, "
-    "u.photo_url, u.chosen_profile_avatar, "
     "u.created_at"
 )
 
@@ -130,16 +135,20 @@ _SEARCH_RESULT_COLS = (
 # and are shipped to the UI so each card can show marital status + the
 # user's marriage timeline chip.
 #
-# When filter_prefs are present (story 15.F5.1), _build_deck_sql appends a
-# computed 'tier' column to the SELECT list via a CASE expression that joins
-# users (alias uc — "candidate users") for subsect/district/education_level/
-# professional_category.  The base column list below is used without 'tier'
+# Story 16.F2.7: photo_url / chosen_profile_avatar are no longer selected; the
+# response carries `display_photo` from knotify_obs.photo_visibility instead,
+# resolved from the LIVE users row (never deck_view), so a hidden photo is
+# blurred at once, before the next deck_view refresh.
+#
+# _build_deck_sql always joins users (alias uc — "candidate users"). When
+# filter_prefs are present (story 15.F5.1) it also appends a computed 'tier'
+# column via a CASE expression over uc (subsect/district/education_level/
+# professional_category).  The base column list below is used without 'tier'
 # on the pure-shuffle path.
 _DECK_RESULT_COLS_BASE = (
     "dv.user_id, dv.username, dv.age, dv.religion, "
     "dv.current_residence_country, dv.resident_country_code, "
     "dv.current_residence_city, dv.job_title, "
-    "dv.photo_url, dv.chosen_profile_avatar, "
     "dv.sex, "
     "dv.first_name, dv.last_name, dv.profile_complete_verified, "
     "dv.marital_status, dv.marriage_time"
@@ -147,6 +156,10 @@ _DECK_RESULT_COLS_BASE = (
 
 # Backward-compatible alias: existing tests reference _DECK_RESULT_COLS
 _DECK_RESULT_COLS = _DECK_RESULT_COLS_BASE
+
+# The deck always reads the live users row next to deck_view (story 16.F2.7), so
+# the page and the pool count (cursor exhaustion) are computed over the same rows.
+DECK_FROM_CLAUSE = "deck_view dv JOIN users uc ON uc.user_id = dv.user_id"
 
 # Number of candidates per deck page.
 _DECK_PAGE_SIZE = 20
@@ -753,8 +766,12 @@ def _build_deck_sql(
         cycle. If the view is refreshed mid-session the worst case is a slight
         duplicate or skip on the next page; this is acceptable for a swipe deck.
 
+    SQL design addition (story 16.F2.7): the JOIN on users (uc) described below
+    is now ALWAYS present (DECK_FROM_CLAUSE, shared with _build_deck_count_sql),
+    not only when filter_prefs is set, so the live users row is always joined.
+
     SQL design additions (story 15.F5.1 — tiered sort):
-      - When filter_prefs is non-empty, the FROM clause gains a JOIN on the
+      - When filter_prefs is non-empty, the FROM clause uses a JOIN on the
         users table (aliased uc — "candidate users") to fetch the extra columns
         not in deck_view: subsect, district, education_level, professional_category.
         The join is INNER so it also acts as a safety net: orphaned deck_view
@@ -833,14 +850,14 @@ def _build_deck_sql(
     if use_tier:
         tier_expr = _build_tier_sql_expression(filter_prefs)
         select_cols = f"{_DECK_RESULT_COLS_BASE}, {tier_expr} AS tier"
-        from_clause = "deck_view dv JOIN users uc ON uc.user_id = dv.user_id"
+        from_clause = DECK_FROM_CLAUSE
         order_clause = (
             f"ORDER BY {tier_expr} ASC, "
             f"md5(%s::text || dv.user_id::text || %s::text) ASC "
         )
     else:
         select_cols = _DECK_RESULT_COLS_BASE
-        from_clause = "deck_view dv"
+        from_clause = DECK_FROM_CLAUSE
         order_clause = "ORDER BY md5(%s::text || dv.user_id::text || %s::text) "
 
     sql = (
@@ -901,7 +918,7 @@ def _build_deck_count_sql(
 
     sql = (
         f"SELECT COUNT(*) "
-        f"FROM deck_view dv "
+        f"FROM {DECK_FROM_CLAUSE} "
         f"WHERE {where_sql}"
     )
 
@@ -986,14 +1003,18 @@ def _handle_post_match_search(event: dict, user_id: str, user_sex: str) -> dict:
                 cur.execute(sql, params)
                 rows = cur.fetchall()
                 description = cur.description
+                results = [_row_to_dict(row, description) for row in rows]
+
+                # Step 6 (story 16.F2.7): display_photo at PUBLIC tier, one batch.
+                photo_visibility.attach_display_photos(
+                    cur, results, user_id, photo_visibility.Tier.PUBLIC
+                )
 
     except Exception:
         conn.close()
         global _conn
         _conn = None
         raise
-
-    results = [_row_to_dict(row, description) for row in rows]
 
     logger.info(
         "match_search_complete",
@@ -1162,6 +1183,13 @@ def _handle_get_match_deck(event: dict, user_id: str, user_sex: str) -> dict:
                 cur.execute(sql, params)
                 rows = cur.fetchall()
                 description = cur.description
+                results = [_row_to_dict(row, description) for row in rows]
+
+                # 5f (story 16.F2.7): display_photo at PUBLIC tier from the live
+                # users rows, one batch. Never from deck_view.
+                photo_visibility.attach_display_photos(
+                    cur, results, user_id, photo_visibility.Tier.PUBLIC
+                )
 
     except Exception:
         conn.close()
@@ -1170,7 +1198,6 @@ def _handle_get_match_deck(event: dict, user_id: str, user_sex: str) -> dict:
         raise
 
     # -- Step 6: build next_cursor --
-    results = [_row_to_dict(row, description) for row in rows]
 
     # Strip the internal 'tier' column from the response payload — it is a
     # server-side ranking aid, not a public field.

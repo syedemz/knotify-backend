@@ -567,8 +567,11 @@ class TestPatchProfileMeKeyNotUploaded:
 class TestPatchProfileMeThreeValidPhotoKeys:
     """U10: PATCH with 3 valid profile_image_keys → 200, headObject called 3 times."""
 
-    def test_given_three_valid_profile_image_keys_then_200_and_head_called_three_times(self):
+    def test_given_three_valid_profile_image_keys_then_200_and_head_called_three_times(self, monkeypatch):
         mod = _import_handler()
+        # The legacy import (story 16.F2.4) talks to user_photos; this test is about headObject.
+        monkeypatch.setattr(mod.legacy_photos, "already_imported", lambda *_: set())
+        monkeypatch.setattr(mod.legacy_photos, "start_import", lambda *_: [])
         fake_conn, fake_cur = _make_fake_conn()
         keys = [_make_photo_key(_USER_ID) for _ in range(3)]
         mock_s3 = _make_s3_client_mock(missing_keys=set())

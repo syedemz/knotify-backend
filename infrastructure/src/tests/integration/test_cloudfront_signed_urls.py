@@ -20,6 +20,9 @@ Test scenarios:
   T2  sign_photo_url('female') generates a signed URL â†’ GET object returns bytes.
   T3  The same URL after 1-hour expiry (simulated by setting expire to 1 second
       in the past) returns 403 from CloudFront.
+  T4  A validly signed URL for a Selfie/ key returns 403: the bucket policy
+      (story 16.F2.2) only lets CloudFront read ProfileImages/ and
+      MainProfilePic/. Runs after the group A merge applies the policy to dev.
 
 Run:
     KNOTIFY_RUN_INTEGRATION=1 pytest \
@@ -101,7 +104,41 @@ def male_test_object_key(male_bucket_name, aws_region) -> str:
 
     user_id = str(uuid.uuid4())
     user_hash = hashlib.sha256(user_id.encode()).hexdigest()
-    object_key = f"{user_hash}/Selfie/{uuid.uuid4()}-integration-test.jpg"
+    object_key = f"{user_hash}/ProfileImages/{uuid.uuid4()}-integration-test.jpg"
+    small_jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 100
+
+    s3 = boto3.client("s3", region_name=aws_region)
+    s3.put_object(
+        Bucket=male_bucket_name,
+        Key=object_key,
+        Body=small_jpeg,
+        ContentType="image/jpeg",
+        ServerSideEncryption="AES256",
+    )
+
+    yield object_key
+
+    # Cleanup
+    try:
+        s3.delete_object(Bucket=male_bucket_name, Key=object_key)
+    except Exception:
+        pass
+
+
+@pytest.fixture(scope="module")
+def male_selfie_object_key(male_bucket_name, aws_region) -> str:
+    """
+    Upload a small test object to the male bucket and return its key.
+    Object is uploaded directly via boto3 (bypasses CloudFront for setup).
+    """
+    try:
+        import boto3
+    except ImportError:
+        pytest.skip("boto3 not installed")
+
+    user_id = str(uuid.uuid4())
+    user_hash = hashlib.sha256(user_id.encode()).hexdigest()
+    object_key = f"{user_hash}/Selfie/{uuid.uuid4()}-integration-selfie.jpg"
     small_jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 100
 
     s3 = boto3.client("s3", region_name=aws_region)
@@ -276,4 +313,41 @@ def test_given_expired_signed_url_when_get_then_cloudfront_returns_403(
     assert resp.status_code == 403, (
         f"Expected 403 from expired signed URL, got {resp.status_code}. "
         f"URL: {expired_url[:200]} Body: {resp.text[:300]}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# T4 — Selfie/ is not served through CloudFront even with a valid signature
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_given_a_selfie_object_when_signed_url_requested_then_cloudfront_returns_403(
+    male_selfie_object_key, cf_env_vars
+):
+    """
+    Given an object under <hash>/Selfie/ in the male bucket,
+    when a correctly signed CloudFront URL for it is fetched,
+    then the response is 403 because the bucket policy does not allow Selfie/.
+    """
+    _skip_unless_integration()
+
+    try:
+        import requests as http_requests
+    except ImportError:
+        pytest.skip("requests not installed")
+
+    from knotify_obs._sign_url import sign_photo_url
+
+    with __import__("unittest.mock", fromlist=["patch"]).patch.dict(
+        os.environ, cf_env_vars
+    ):
+        signed_url = sign_photo_url(male_selfie_object_key, "male")
+
+    assert "Signature=" in signed_url, f"Expected a signed URL, got: {signed_url}"
+
+    resp = http_requests.get(signed_url, timeout=30)
+    assert resp.status_code == 403, (
+        f"Expected 403 for a signed Selfie/ URL, got {resp.status_code}. "
+        f"Body: {resp.text[:300]}"
     )

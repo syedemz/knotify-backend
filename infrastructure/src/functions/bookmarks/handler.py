@@ -40,7 +40,14 @@ import re
 from typing import Any
 
 import knotify_db
-from knotify_obs import block_filter, init_logger, is_blocked, require_profile_complete, with_edge_secret
+from knotify_obs import (
+    block_filter,
+    init_logger,
+    is_blocked,
+    photo_visibility,
+    require_profile_complete,
+    with_edge_secret,
+)
 
 # ---------------------------------------------------------------------------
 # Module-level singletons (cold-start optimization)
@@ -72,10 +79,10 @@ def _get_conn():
 # ---------------------------------------------------------------------------
 
 _DECK_VIEW_COLS = (
-    "u.user_id, u.first_name, u.last_name, u.sex, u.age, u.photo_url, "
+    "u.user_id, u.first_name, u.last_name, u.sex, u.age, "
     "u.username, u.job_title, u.current_residence_city, "
     "u.current_residence_country, u.resident_country_code, "
-    "u.chosen_profile_avatar, u.profile_complete_verified"
+    "u.profile_complete_verified"
 )
 
 # ---------------------------------------------------------------------------
@@ -164,13 +171,18 @@ def _handle_get_bookmarks(event: dict, user_id: str, user_sex: str) -> dict:
                 cur.execute(sql, params)
                 rows = cur.fetchall()
                 description = cur.description
+                # Story 16.F2.7: display_photo at PUBLIC tier (the resolver
+                # reads the live users row; photo_url / avatar are not returned).
+                bookmarks = [_row_to_dict(row, description) for row in rows]
+                photo_visibility.attach_display_photos(
+                    cur, bookmarks, user_id, photo_visibility.Tier.PUBLIC
+                )
     except Exception:
         conn.close()
         global _conn
         _conn = None
         raise
 
-    bookmarks = [_row_to_dict(row, description) for row in rows]
     return _json_response(200, {"bookmarks": bookmarks})
 
 

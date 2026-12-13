@@ -261,47 +261,83 @@ run "female_bucket_lifecycle_staging_expires_1_day" {
 }
 
 # ---------------------------------------------------------------------------
-# T11: Male bucket lifecycle — intelligent-tiering rule transitions user-hash
-# prefix objects to STANDARD_IA after 30 days.
-# transition is a set type — iterate with for expression.
+# T11: Male bucket lifecycle (story 16.F2.2).
+# Incoming/ is a top-level prefix because lifecycle filters cannot match a
+# middle path segment. Noncurrent expiry makes "removed from S3" true within a
+# day despite versioning. The 30-day STANDARD_IA transition is gone.
 # ---------------------------------------------------------------------------
-run "male_bucket_lifecycle_intelligent_tiering_30_days" {
+run "male_bucket_lifecycle_incoming_and_noncurrent_expire_in_1_day_without_tiering" {
   command = plan
 
   assert {
     condition = (
       length([
         for rule in aws_s3_bucket_lifecycle_configuration.male.rule :
-        rule if rule.id == "intelligent-tiering" &&
-        length([
-          for t in rule.transition :
-          t if t.days == 30 && t.storage_class == "STANDARD_IA"
-        ]) > 0
+        rule if rule.id == "expire-incoming" && rule.status == "Enabled" &&
+        length([for exp in rule.expiration : exp if exp.days == 1]) > 0 &&
+        length([for f in rule.filter : f if f.prefix == "Incoming/"]) > 0
       ]) == 1
     )
-    error_message = "Male bucket must have an 'intelligent-tiering' lifecycle rule transitioning to STANDARD_IA after 30 days"
+    error_message = "male bucket must expire top-level Incoming/ objects after 1 day"
+  }
+
+  assert {
+    condition = (
+      length([
+        for rule in aws_s3_bucket_lifecycle_configuration.male.rule :
+        rule if rule.id == "expire-noncurrent" && rule.status == "Enabled" &&
+        length([for n in rule.noncurrent_version_expiration : n if n.noncurrent_days == 1]) > 0
+      ]) == 1
+    )
+    error_message = "male bucket must expire noncurrent versions after 1 day"
+  }
+
+  assert {
+    condition = (
+      length(flatten([
+        for rule in aws_s3_bucket_lifecycle_configuration.male.rule : [for t in rule.transition : t]
+      ])) == 0
+    )
+    error_message = "male bucket must not transition objects to another storage class"
   }
 }
 
 # ---------------------------------------------------------------------------
-# T12: Female bucket lifecycle — intelligent-tiering rule transitions user-hash
-# prefix objects to STANDARD_IA after 30 days.
+# T12: Female bucket lifecycle (story 16.F2.2) � same rules as the male bucket.
 # ---------------------------------------------------------------------------
-run "female_bucket_lifecycle_intelligent_tiering_30_days" {
+run "female_bucket_lifecycle_incoming_and_noncurrent_expire_in_1_day_without_tiering" {
   command = plan
 
   assert {
     condition = (
       length([
         for rule in aws_s3_bucket_lifecycle_configuration.female.rule :
-        rule if rule.id == "intelligent-tiering" &&
-        length([
-          for t in rule.transition :
-          t if t.days == 30 && t.storage_class == "STANDARD_IA"
-        ]) > 0
+        rule if rule.id == "expire-incoming" && rule.status == "Enabled" &&
+        length([for exp in rule.expiration : exp if exp.days == 1]) > 0 &&
+        length([for f in rule.filter : f if f.prefix == "Incoming/"]) > 0
       ]) == 1
     )
-    error_message = "Female bucket must have an 'intelligent-tiering' lifecycle rule transitioning to STANDARD_IA after 30 days"
+    error_message = "female bucket must expire top-level Incoming/ objects after 1 day"
+  }
+
+  assert {
+    condition = (
+      length([
+        for rule in aws_s3_bucket_lifecycle_configuration.female.rule :
+        rule if rule.id == "expire-noncurrent" && rule.status == "Enabled" &&
+        length([for n in rule.noncurrent_version_expiration : n if n.noncurrent_days == 1]) > 0
+      ]) == 1
+    )
+    error_message = "female bucket must expire noncurrent versions after 1 day"
+  }
+
+  assert {
+    condition = (
+      length(flatten([
+        for rule in aws_s3_bucket_lifecycle_configuration.female.rule : [for t in rule.transition : t]
+      ])) == 0
+    )
+    error_message = "female bucket must not transition objects to another storage class"
   }
 }
 
@@ -383,5 +419,88 @@ run "module_outputs_bucket_arns_are_declared" {
   assert {
     condition     = startswith(aws_s3_bucket.female.bucket, "knotify-photos-female-test-")
     error_message = "Female bucket must exist to produce a valid female_bucket_arn output"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Story 16.F7.1: the S3 gateway endpoint policy lets VPC-attached Lambdas reach
+# the identity-document bucket, and only when its ARN is given.
+#
+# The bucket resources are overridden with known ARNs so the policy JSON is
+# known at plan time and can be decoded.
+# ---------------------------------------------------------------------------
+run "endpoint_policy_without_document_bucket_names_only_photo_and_state_buckets" {
+  command = plan
+
+  override_resource {
+    target          = aws_s3_bucket.male
+    values          = { arn = "arn:aws:s3:::knotify-photos-male-test-aaaa1111" }
+    override_during = plan
+  }
+
+  override_resource {
+    target          = aws_s3_bucket.female
+    values          = { arn = "arn:aws:s3:::knotify-photos-female-test-bbbb2222" }
+    override_during = plan
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_vpc_endpoint.s3[0].policy).Statement : s.Sid] == [
+      "AllowKnotifyPhotoBuckets",
+      "AllowTerraformStateBucket",
+    ]
+    error_message = "without identity_documents_bucket_arn the endpoint must not mention the document bucket"
+  }
+}
+
+run "endpoint_policy_with_document_bucket_allows_exactly_that_bucket_with_listed_actions" {
+  command = plan
+
+  variables {
+    identity_documents_bucket_arn = "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333"
+  }
+
+  override_resource {
+    target          = aws_s3_bucket.male
+    values          = { arn = "arn:aws:s3:::knotify-photos-male-test-aaaa1111" }
+    override_during = plan
+  }
+
+  override_resource {
+    target          = aws_s3_bucket.female
+    values          = { arn = "arn:aws:s3:::knotify-photos-female-test-bbbb2222" }
+    override_during = plan
+  }
+
+  assert {
+    condition = (
+      length(jsondecode(aws_vpc_endpoint.s3[0].policy).Statement) == 3
+      && one([for s in jsondecode(aws_vpc_endpoint.s3[0].policy).Statement : s if s.Sid == "AllowKnotifyIdentityDocumentsBucket"]).Resource == [
+        "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333",
+        "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333/*",
+      ]
+      && one([for s in jsondecode(aws_vpc_endpoint.s3[0].policy).Statement : s if s.Sid == "AllowKnotifyIdentityDocumentsBucket"]).Effect == "Allow"
+    )
+    error_message = "the endpoint must allow the identity-document bucket and its objects, nothing wider"
+  }
+
+  assert {
+    condition = alltrue([
+      for a in one([for s in jsondecode(aws_vpc_endpoint.s3[0].policy).Statement : s if s.Sid == "AllowKnotifyIdentityDocumentsBucket"]).Action :
+      a != "s3:*"
+    ])
+    error_message = "the document statement must list actions, not s3:*"
+  }
+
+  assert {
+    condition = (
+      one([for s in jsondecode(aws_vpc_endpoint.s3[0].policy).Statement : s if s.Sid == "AllowKnotifyPhotoBuckets"]).Resource == [
+        "arn:aws:s3:::knotify-photos-male-test-aaaa1111",
+        "arn:aws:s3:::knotify-photos-male-test-aaaa1111/*",
+        "arn:aws:s3:::knotify-photos-female-test-bbbb2222",
+        "arn:aws:s3:::knotify-photos-female-test-bbbb2222/*",
+      ]
+    )
+    error_message = "the photo bucket statement must be unchanged"
   }
 }

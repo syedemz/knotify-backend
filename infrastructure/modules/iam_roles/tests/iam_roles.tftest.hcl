@@ -2267,3 +2267,682 @@ run "aurora_writer_photo_buckets_head_scoped_to_both_buckets_read_only" {
     error_message = "photo-bucket policy must be read-only (GetObject + ListBucket) on exactly the two photo buckets"
   }
 }
+
+# ---------------------------------------------------------------------------
+# photos_writer role tests — story 16.F2.3
+# ---------------------------------------------------------------------------
+
+run "photos_writer_role_exists_with_vpc_access" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.photos_writer_vpc_access.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+    error_message = "photos_writer must attach AWSLambdaVPCAccessExecutionRole"
+  }
+}
+
+run "photos_writer_s3_is_scoped_to_the_two_photo_buckets" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_photo_bucket_arn         = "arn:aws:s3:::knotify-photos-male-test"
+    female_photo_bucket_arn       = "arn:aws:s3:::knotify-photos-female-test"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.photos_writer_s3.statement) == 2
+      && alltrue([
+        for st in data.aws_iam_policy_document.photos_writer_s3.statement :
+        length(st.resources) == 2 && !contains(st.resources, "*")
+      ])
+      && alltrue([
+        for a in flatten([for st in data.aws_iam_policy_document.photos_writer_s3.statement : st.actions]) :
+        contains(["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"], a)
+      ])
+    )
+    error_message = "photos_writer S3 access must be limited to object get/put/delete and bucket list on exactly the two photo buckets"
+  }
+}
+
+run "photos_writer_can_only_invoke_its_own_function" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.photos_writer_self_invoke.statement) == 1
+      && one(data.aws_iam_policy_document.photos_writer_self_invoke.statement).actions == toset(["lambda:InvokeFunction"])
+      && one(data.aws_iam_policy_document.photos_writer_self_invoke.statement).resources == toset(["arn:aws:lambda:eu-central-1:123456789012:function:knotify-photos-test"])
+    )
+    error_message = "photos_writer may invoke only the knotify-photos-test function"
+  }
+}
+
+run "aurora_writer_can_invoke_only_the_photos_function_for_the_legacy_import" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.aurora_writer_invoke_photos.statement) == 1
+      && one(data.aws_iam_policy_document.aurora_writer_invoke_photos.statement).actions == toset(["lambda:InvokeFunction"])
+      && one(data.aws_iam_policy_document.aurora_writer_invoke_photos.statement).resources == toset(["arn:aws:lambda:eu-central-1:123456789012:function:knotify-photos-test"])
+    )
+    error_message = "aurora_writer may invoke only the knotify-photos-test function (story 16.F2.4)"
+  }
+}
+
+run "role_arns_output_contains_photos_writer" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.photos_writer
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-photos-writer"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["photos_writer"] == "arn:aws:iam::123456789012:role/knotify-test-photos-writer"
+    error_message = "role_arns[photos_writer] must be wired to aws_iam_role.photos_writer.arn"
+  }
+}
+
+run "display_photo_lambdas_read_only_the_two_cf_signing_secrets" {
+  command = plan
+
+  variables {
+    environment                      = "test"
+    aurora_master_user_secret_arn    = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_cf_signing_key_secret_arn   = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify-test/cf-signing-key-male-AbCdEf"
+    female_cf_signing_key_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify-test/cf-signing-key-female-GhIjKl"
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_iam_role_policy.display_photo_cf_signing_keys)) == toset(["aurora_reader_match", "aurora_writer", "blocks_writer", "friends_writer", "notifications_reader"])
+      && one(data.aws_iam_policy_document.uploads_writer_cf_signing_keys.statement).actions == toset(["secretsmanager:GetSecretValue"])
+      && one(data.aws_iam_policy_document.uploads_writer_cf_signing_keys.statement).resources == toset([
+        "arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify-test/cf-signing-key-male-AbCdEf",
+        "arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify-test/cf-signing-key-female-GhIjKl",
+      ])
+    )
+    error_message = "match, bookmarks/profile, blocks, friends and notifications roles get GetSecretValue on exactly the two CF signing secrets (story 16.F2.7)"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# uploads_writer identity-document access � story 16.F3.1
+# ---------------------------------------------------------------------------
+
+run "uploads_writer_identity_documents_policy_is_scoped_to_the_bucket_and_key" {
+  command = plan
+
+  variables {
+    environment                    = "test"
+    aurora_master_user_secret_arn  = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    identity_documents_bucket_arn  = "arn:aws:s3:::knotify-profile-validation-documents-test-abcd1234"
+    identity_documents_kms_key_arn = "arn:aws:kms:eu-central-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy.uploads_writer_identity_documents.role == "knotify-test-uploads-writer"
+    error_message = "The identity-document policy must be attached to the uploads_writer role"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.uploads_writer_identity_documents.statement :
+      !contains(s.resources, "*")
+    ])
+    error_message = "No identity-document statement may use a wildcard resource"
+  }
+
+  assert {
+    condition = alltrue([
+      contains(flatten([for s in data.aws_iam_policy_document.uploads_writer_identity_documents.statement : tolist(s.actions)]), "s3:DeleteObjectVersion"),
+      contains(flatten([for s in data.aws_iam_policy_document.uploads_writer_identity_documents.statement : tolist(s.actions)]), "s3:ListBucketVersions"),
+    ])
+    error_message = "Replacing a document must be able to list and delete every version of its key (story 16.F3.2)"
+  }
+
+  assert {
+    condition = contains(
+      flatten([for s in data.aws_iam_policy_document.uploads_writer_identity_documents.statement : s.resources]),
+      "arn:aws:kms:eu-central-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+    )
+    error_message = "KMS access must be scoped to the document bucket key"
+  }
+}
+
+run "only_uploads_writer_references_the_identity_document_bucket" {
+  command = plan
+
+  variables {
+    environment                    = "test"
+    aurora_master_user_secret_arn  = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    identity_documents_bucket_arn  = "arn:aws:s3:::knotify-profile-validation-documents-test-abcd1234"
+    identity_documents_kms_key_arn = "arn:aws:kms:eu-central-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+  }
+
+  assert {
+    condition = !strcontains(
+      join(" ", [for s in data.aws_iam_policy_document.photos_writer_s3.statement : join(",", s.resources)]),
+      "profile-validation-documents"
+    )
+    error_message = "photos_writer must have no access to the identity-document bucket"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# news_ingest role tests — story 16.F5.1
+# ---------------------------------------------------------------------------
+
+run "news_ingest_role_has_basic_execution_only_and_no_vpc_access" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.news_ingest_basic_execution.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+    error_message = "news_ingest must attach AWSLambdaBasicExecutionRole (it runs outside the VPC)"
+  }
+}
+
+run "news_ingest_can_only_query_and_put_on_the_news_table" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    news_articles_table_arn       = "arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.news_ingest_dynamodb.statement) == 1
+      && one(data.aws_iam_policy_document.news_ingest_dynamodb.statement).actions == toset(["dynamodb:Query", "dynamodb:PutItem"])
+      && one(data.aws_iam_policy_document.news_ingest_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"])
+    )
+    error_message = "news_ingest may only Query and PutItem on exactly the NewsArticles table ARN"
+  }
+}
+
+run "news_ingest_table_falls_back_to_the_exact_table_name_not_a_wildcard" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = one(data.aws_iam_policy_document.news_ingest_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"])
+    error_message = "without an explicit ARN the role must still name the table, never use a wildcard"
+  }
+}
+
+run "role_arns_output_contains_news_ingest" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.news_ingest
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-news-ingest"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["news_ingest"] == "arn:aws:iam::123456789012:role/knotify-test-news-ingest"
+    error_message = "role_arns[news_ingest] must be wired to aws_iam_role.news_ingest.arn"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# news_reader role tests - story 16.F5.2
+# ---------------------------------------------------------------------------
+
+run "news_reader_can_only_query_the_news_table" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    news_articles_table_arn       = "arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.news_reader_dynamodb.statement) == 1
+      && one(data.aws_iam_policy_document.news_reader_dynamodb.statement).actions == toset(["dynamodb:Query"])
+      && one(data.aws_iam_policy_document.news_reader_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"])
+    )
+    error_message = "news_reader may only Query the exact NewsArticles table ARN"
+  }
+}
+
+run "news_reader_table_falls_back_to_the_exact_table_name_not_a_wildcard" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = one(data.aws_iam_policy_document.news_reader_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"])
+    error_message = "without an explicit ARN the role must still name the table, never use a wildcard"
+  }
+}
+
+run "news_reader_carries_vpc_access_and_one_dynamodb_inline_policy" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.news_reader_vpc_access.role == "knotify-test-news-reader" && aws_iam_role_policy.news_reader_dynamodb.name == "news-reader-dynamodb"
+    error_message = "news_reader must carry VPC access and one DynamoDB inline policy"
+  }
+}
+
+run "role_arns_output_contains_news_reader" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.news_reader
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-news-reader"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["news_reader"] == "arn:aws:iam::123456789012:role/knotify-test-news-reader"
+    error_message = "role_arns[news_reader] must be wired to aws_iam_role.news_reader.arn"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# reels_reader role tests - story 16.F6.2
+# ---------------------------------------------------------------------------
+
+run "reels_reader_can_only_query_the_reels_table" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    reels_table_arn               = "arn:aws:dynamodb:eu-central-1:123456789012:table/Reels"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.reels_reader_dynamodb.statement) == 1
+      && one(data.aws_iam_policy_document.reels_reader_dynamodb.statement).actions == toset(["dynamodb:Query"])
+      && one(data.aws_iam_policy_document.reels_reader_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/Reels"])
+    )
+    error_message = "reels_reader may only Query the exact Reels table ARN"
+  }
+}
+
+run "reels_reader_table_falls_back_to_the_exact_table_name_not_a_wildcard" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = one(data.aws_iam_policy_document.reels_reader_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/Reels"])
+    error_message = "without an explicit ARN the role must still name the table, never use a wildcard"
+  }
+}
+
+run "reels_reader_carries_vpc_access_and_one_dynamodb_inline_policy" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.reels_reader_vpc_access.role == "knotify-test-reels-reader" && aws_iam_role_policy.reels_reader_dynamodb.name == "reels-reader-dynamodb"
+    error_message = "reels_reader must carry VPC access and one DynamoDB inline policy"
+  }
+}
+
+run "role_arns_output_contains_reels_reader" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.reels_reader
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-reels-reader"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["reels_reader"] == "arn:aws:iam::123456789012:role/knotify-test-reels-reader"
+    error_message = "role_arns[reels_reader] must be wired to aws_iam_role.reels_reader.arn"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# reels_ingest role tests - story 16.F6.1
+# ---------------------------------------------------------------------------
+
+run "reels_ingest_role_has_basic_execution_only_and_no_vpc_access" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.reels_ingest_basic_execution.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+    error_message = "reels_ingest must attach AWSLambdaBasicExecutionRole (it runs outside the VPC)"
+  }
+}
+
+run "reels_ingest_has_exactly_the_table_actions_it_needs_on_exact_arns" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    reels_table_arn               = "arn:aws:dynamodb:eu-central-1:123456789012:table/Reels"
+    reel_channels_table_arn       = "arn:aws:dynamodb:eu-central-1:123456789012:table/ReelChannels"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.reels_ingest_dynamodb.statement) == 2
+      && one([for s in data.aws_iam_policy_document.reels_ingest_dynamodb.statement : s if s.sid == "ReelsQueryPutDelete"]).actions == toset(["dynamodb:Query", "dynamodb:PutItem", "dynamodb:DeleteItem"])
+      && one([for s in data.aws_iam_policy_document.reels_ingest_dynamodb.statement : s if s.sid == "ReelsQueryPutDelete"]).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/Reels"])
+    )
+    error_message = "reels_ingest may only Query, PutItem and DeleteItem on exactly the Reels table ARN"
+  }
+
+  assert {
+    condition = (
+      one([for s in data.aws_iam_policy_document.reels_ingest_dynamodb.statement : s if s.sid == "ReelChannelsScanPutUpdate"]).actions == toset(["dynamodb:Scan", "dynamodb:PutItem", "dynamodb:UpdateItem"])
+      && one([for s in data.aws_iam_policy_document.reels_ingest_dynamodb.statement : s if s.sid == "ReelChannelsScanPutUpdate"]).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/ReelChannels"])
+    )
+    error_message = "reels_ingest may only Scan, PutItem and UpdateItem on exactly the ReelChannels table ARN"
+  }
+}
+
+run "reels_ingest_tables_fall_back_to_exact_table_names_not_a_wildcard" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.reels_ingest_dynamodb.statement :
+      alltrue([for r in s.resources : !strcontains(r, "*") && (endswith(r, "table/Reels") || endswith(r, "table/ReelChannels"))])
+    ])
+    error_message = "without explicit ARNs the role must still name each table, never use a wildcard"
+  }
+}
+
+run "reels_ingest_can_read_only_the_youtube_key_secret" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    youtube_api_key_secret_name   = "knotify/test/youtube-api-key"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.reels_ingest_youtube_key.statement) == 1
+      && one(data.aws_iam_policy_document.reels_ingest_youtube_key.statement).actions == toset(["secretsmanager:GetSecretValue"])
+      && one(data.aws_iam_policy_document.reels_ingest_youtube_key.statement).resources == toset(["arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify/test/youtube-api-key-??????"])
+    )
+    error_message = "reels_ingest may only GetSecretValue on the one YouTube key secret (name plus the 6-character suffix)"
+  }
+}
+
+run "role_arns_output_contains_reels_ingest" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.reels_ingest
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-reels-ingest"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["reels_ingest"] == "arn:aws:iam::123456789012:role/knotify-test-reels-ingest"
+    error_message = "role_arns[reels_ingest] must be wired to aws_iam_role.reels_ingest.arn"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# delete_user_files and orphan_photo_sweep roles — story 16.F7.1
+# ---------------------------------------------------------------------------
+
+run "delete_user_files_can_list_and_delete_versions_on_exactly_three_buckets" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_photo_bucket_arn         = "arn:aws:s3:::knotify-photos-male-test-aaaa1111"
+    female_photo_bucket_arn       = "arn:aws:s3:::knotify-photos-female-test-bbbb2222"
+    identity_documents_bucket_arn = "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.delete_user_files_s3.statement) == 2
+      && one([for s in data.aws_iam_policy_document.delete_user_files_s3.statement : s if s.sid == "ListVersionsOfUserFileBuckets"]).actions == toset(["s3:ListBucketVersions"])
+      && one([for s in data.aws_iam_policy_document.delete_user_files_s3.statement : s if s.sid == "ListVersionsOfUserFileBuckets"]).resources == toset([
+        "arn:aws:s3:::knotify-photos-male-test-aaaa1111",
+        "arn:aws:s3:::knotify-photos-female-test-bbbb2222",
+        "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333",
+      ])
+      && one([for s in data.aws_iam_policy_document.delete_user_files_s3.statement : s if s.sid == "DeleteVersionsOfUserFiles"]).actions == toset(["s3:DeleteObjectVersion"])
+      && one([for s in data.aws_iam_policy_document.delete_user_files_s3.statement : s if s.sid == "DeleteVersionsOfUserFiles"]).resources == toset([
+        "arn:aws:s3:::knotify-photos-male-test-aaaa1111/*",
+        "arn:aws:s3:::knotify-photos-female-test-bbbb2222/*",
+        "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333/*",
+      ])
+    )
+    error_message = "delete_user_files may only ListBucketVersions on the three buckets and DeleteObjectVersion on their objects"
+  }
+}
+
+run "delete_user_files_cannot_get_or_put_objects_on_the_document_bucket" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_photo_bucket_arn         = "arn:aws:s3:::knotify-photos-male-test-aaaa1111"
+    female_photo_bucket_arn       = "arn:aws:s3:::knotify-photos-female-test-bbbb2222"
+    identity_documents_bucket_arn = "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333"
+  }
+
+  # The document bucket's own policy denies GetObject, GetObjectVersion and
+  # PutObject to everyone except uploads-writer. This test proves the role does
+  # not even ask for them, so the deny is never what stands between the role
+  # and a document, and that no statement uses a wildcard action or resource.
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.delete_user_files_s3.statement :
+      alltrue([
+        for a in s.actions :
+        !contains(["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:*", "*", "kms:Decrypt"], a)
+      ])
+    ])
+    error_message = "delete_user_files must not be able to GetObject, GetObjectVersion or PutObject on the document bucket"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.delete_user_files_s3.statement :
+      alltrue([for r in s.resources : r != "*"])
+    ])
+    error_message = "delete_user_files must not use a wildcard resource"
+  }
+
+  assert {
+    condition     = length(data.aws_iam_policy_document.delete_user_files_s3.statement) == 2
+    error_message = "delete_user_files must have no other S3 statement (for example a read statement on the document bucket)"
+  }
+}
+
+run "delete_user_files_runs_outside_the_vpc" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.delete_user_files_basic_execution.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+    error_message = "delete_user_files runs outside the VPC with the basic execution policy"
+  }
+}
+
+run "orphan_photo_sweep_touches_only_the_two_photo_buckets" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_photo_bucket_arn         = "arn:aws:s3:::knotify-photos-male-test-aaaa1111"
+    female_photo_bucket_arn       = "arn:aws:s3:::knotify-photos-female-test-bbbb2222"
+    identity_documents_bucket_arn = "arn:aws:s3:::knotify-profile-validation-documents-test-cccc3333"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.orphan_photo_sweep_s3.statement) == 2
+      && alltrue([
+        for s in data.aws_iam_policy_document.orphan_photo_sweep_s3.statement :
+        alltrue([for r in s.resources : !strcontains(r, "documents")])
+      ])
+      && one([for s in data.aws_iam_policy_document.orphan_photo_sweep_s3.statement : s if s.sid == "DeleteVersionsOfOrphanPhotos"]).resources == toset([
+        "arn:aws:s3:::knotify-photos-male-test-aaaa1111/*",
+        "arn:aws:s3:::knotify-photos-female-test-bbbb2222/*",
+      ])
+      && one([for s in data.aws_iam_policy_document.orphan_photo_sweep_s3.statement : s if s.sid == "ListVersionsOfPhotoBuckets"]).actions == toset(["s3:ListBucketVersions"])
+    )
+    error_message = "orphan_photo_sweep may only list versions and delete versions on the two photo buckets, never the document bucket"
+  }
+}
+
+run "orphan_photo_sweep_reads_only_the_app_user_credential_and_has_vpc_access" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition = (
+      aws_iam_role_policy_attachment.orphan_photo_sweep_vpc_access.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      && one(data.aws_iam_policy_document.orphan_photo_sweep_app_user_credential.statement).actions == toset(["secretsmanager:GetSecretValue"])
+      && one(data.aws_iam_policy_document.orphan_photo_sweep_app_user_credential.statement).resources == toset(["arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify-test-app-user-credential-*"])
+    )
+    error_message = "orphan_photo_sweep needs VPC access and GetSecretValue on the app_user credential only"
+  }
+}
+
+run "role_arns_output_contains_the_file_deletion_roles" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.delete_user_files
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-delete-user-files"
+    }
+    override_during = plan
+  }
+
+  override_resource {
+    target = aws_iam_role.orphan_photo_sweep
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-orphan-photo-sweep"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition = (
+      output.role_arns["delete_user_files"] == "arn:aws:iam::123456789012:role/knotify-test-delete-user-files"
+      && output.role_arns["orphan_photo_sweep"] == "arn:aws:iam::123456789012:role/knotify-test-orphan-photo-sweep"
+    )
+    error_message = "role_arns must expose delete_user_files and orphan_photo_sweep"
+  }
+}

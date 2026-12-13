@@ -82,3 +82,33 @@ output "account_deletion_audit_table_name" {
   description = "Name of the account_deletion_audit DynamoDB table"
   value       = aws_dynamodb_table.account_deletion_audit.name
 }
+
+output "news_articles_table_name" {
+  description = "Name of the NewsArticles DynamoDB table (story 16.F5.1)"
+  value       = aws_dynamodb_table.news_articles.name
+}
+
+output "news_articles_arn" {
+  description = "ARN of the NewsArticles DynamoDB table - consumed by the news_ingest IAM role (story 16.F5.1) and the news reader (story 16.F5.2)"
+  value       = aws_dynamodb_table.news_articles.arn
+}
+
+output "reels_table_name" {
+  description = "Name of the Reels DynamoDB table (story 16.F6.1)"
+  value       = aws_dynamodb_table.reels.name
+}
+
+output "reels_arn" {
+  description = "ARN of the Reels DynamoDB table - consumed by the reels_ingest IAM role (story 16.F6.1) and the reels reader (story 16.F6.2)"
+  value       = aws_dynamodb_table.reels.arn
+}
+
+output "reel_channels_table_name" {
+  description = "Name of the ReelChannels DynamoDB table (story 16.F6.1)"
+  value       = aws_dynamodb_table.reel_channels.name
+}
+
+output "reel_channels_arn" {
+  description = "ARN of the ReelChannels DynamoDB table - consumed by the reels_ingest IAM role (story 16.F6.1)"
+  value       = aws_dynamodb_table.reel_channels.arn
+}

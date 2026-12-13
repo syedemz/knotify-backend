@@ -317,6 +317,11 @@ resource "aws_cloudfront_distribution" "female" {
 # public-access block setting (AWS public-access block targets "public" policies,
 # not explicitly-principaled policies).  The policy below is NOT public because
 # it specifies an explicit Principal and an aws:SourceArn condition.
+#
+# Only <hash>/ProfileImages/* and <hash>/MainProfilePic/* are readable through
+# CloudFront (story 16.F2.2). Selfie/ (identity verification) and Incoming/
+# (raw uploads) are never served: a signed URL for them gets 403 because the
+# origin refuses the object.
 # ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "male_bucket_policy" {
@@ -329,8 +334,11 @@ data "aws_iam_policy_document" "male_bucket_policy" {
       identifiers = ["cloudfront.amazonaws.com"]
     }
 
-    actions   = ["s3:GetObject"]
-    resources = ["${var.male_bucket_arn}/*"]
+    actions = ["s3:GetObject"]
+    resources = [
+      "${var.male_bucket_arn}/*/ProfileImages/*",
+      "${var.male_bucket_arn}/*/MainProfilePic/*",
+    ]
 
     condition {
       test     = "StringEquals"
@@ -350,8 +358,11 @@ data "aws_iam_policy_document" "female_bucket_policy" {
       identifiers = ["cloudfront.amazonaws.com"]
     }
 
-    actions   = ["s3:GetObject"]
-    resources = ["${var.female_bucket_arn}/*"]
+    actions = ["s3:GetObject"]
+    resources = [
+      "${var.female_bucket_arn}/*/ProfileImages/*",
+      "${var.female_bucket_arn}/*/MainProfilePic/*",
+    ]
 
     condition {
       test     = "StringEquals"

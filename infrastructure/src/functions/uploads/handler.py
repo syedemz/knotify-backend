@@ -38,11 +38,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
 import boto3
+import identity_documents as documents
 import knotify_db
 from knotify_obs import init_logger, with_edge_secret
 
@@ -55,6 +58,12 @@ logger = init_logger("knotify_uploads")
 _DB_SECRET_NAME: str = os.environ.get("DB_SECRET_NAME", "")
 _MALE_BUCKET_NAME: str = os.environ.get("MALE_BUCKET_NAME", "")
 _FEMALE_BUCKET_NAME: str = os.environ.get("FEMALE_BUCKET_NAME", "")
+_DOCUMENT_BUCKET_NAME: str = os.environ.get("DOCUMENT_BUCKET_NAME", "")
+
+# Story 16.F3.2: off until frontend 18.F3.1 is released so older app builds,
+# which have no document step, are not blocked at the selfie. Set from Terraform
+# variable `require_identity_document`.
+_REQUIRE_IDENTITY_DOCUMENT: bool = os.environ.get("REQUIRE_IDENTITY_DOCUMENT", "false").lower() == "true"
 
 # 300-second presigned URL lifetime (5 minutes).
 _PRESIGN_EXPIRES_IN: int = 300
@@ -82,6 +91,26 @@ def _get_conn():
     if _conn is None or _conn.closed:
         _conn = knotify_db.get_connection(_DB_SECRET_NAME)
     return _conn
+
+
+@contextmanager
+def _transaction(user_id: str):
+    """Yield a cursor in a transaction scoped to `user_id`; commit on exit.
+
+    A DocumentError rolls the transaction back but keeps the connection. Any
+    other error also drops the cached connection.
+    """
+    global _conn
+    conn = _get_conn()
+    try:
+        with knotify_db.rls_context(conn, user_id, ""), conn.cursor() as cur:
+            yield cur
+    except documents.DocumentError:
+        raise
+    except Exception:
+        conn.close()
+        _conn = None
+        raise
 
 
 def _get_s3_client():
@@ -219,6 +248,9 @@ def _presign_upload(user_id: str, upload_type: str) -> dict:
     if not user_found:
         return _json_response(400, {"error": "user_not_found"})
 
+    if upload_type == "selfie" and _REQUIRE_IDENTITY_DOCUMENT and not _has_uploaded_document(user_id):
+        return _json_response(409, {"error": "document_required"})
+
     # Step 2: pick bucket from sex
     bucket = _pick_bucket(sex) if sex else None
     if bucket is None:
@@ -265,6 +297,85 @@ def _presign_upload(user_id: str, upload_type: str) -> dict:
         "objectKey": object_key,
         "expiresAt": expires_at,
     })
+
+
+def _has_uploaded_document(user_id: str) -> bool:
+    with _transaction(user_id) as cur:
+        return documents.has_uploaded(cur, user_id)
+
+
+# ---------------------------------------------------------------------------
+# Identity documents (story 16.F3.2)
+# ---------------------------------------------------------------------------
+
+_PATH_DOCUMENT = "/v1/profile/identity-document"
+_DOCUMENT_COMPLETE_PATH = re.compile(r"^/v1/profile/identity-document/(?P<document_id>[^/]+)/complete$")
+
+
+def _parse_json_object(event: dict) -> dict:
+    try:
+        body = json.loads(event.get("body") or "")
+    except (json.JSONDecodeError, TypeError):
+        raise documents.DocumentError(400, "invalid_json") from None
+    if not isinstance(body, dict):
+        raise documents.DocumentError(400, "body_must_be_object")
+    return body
+
+
+def _handle_create_document(event: dict, user_id: str) -> dict:
+    body = _parse_json_object(event)
+    with _transaction(user_id) as cur:
+        created = documents.create_upload(
+            cur, _get_s3_client(), _DOCUMENT_BUCKET_NAME, user_id,
+            body.get("contentType"), body.get("sizeBytes"),
+        )
+    logger.info("identity_document_presigned", extra={"user_id": user_id, "document_id": created["documentId"]})
+    return _json_response(201, created)
+
+
+def _handle_complete_document(user_id: str, raw_document_id: str) -> dict:
+    try:
+        document_id = str(uuid.UUID(raw_document_id))
+    except ValueError:
+        raise documents.DocumentError(404, "not_found") from None
+    s3 = _get_s3_client()
+    with _transaction(user_id) as cur:
+        result = documents.complete_upload(cur, s3, _DOCUMENT_BUCKET_NAME, user_id, document_id)
+
+    if result is None:
+        return _json_response(200, {"status": "uploaded"})
+    if not result.accepted:
+        logger.warning("identity_document_rejected", extra={"user_id": user_id, "document_id": document_id})
+        return _json_response(422, {"error": "invalid_document"})
+    try:
+        documents.delete_all_versions(s3, _DOCUMENT_BUCKET_NAME, result.incoming_key)
+    except Exception as error:
+        # The upload copy only exists for the bucket's 1-day Incoming expiry.
+        logger.error(
+            "identity_document_incoming_cleanup_failed",
+            extra={"user_id": user_id, "document_id": document_id, "error_type": type(error).__name__},
+        )
+    logger.info("identity_document_uploaded", extra={"user_id": user_id, "document_id": document_id})
+    return _json_response(200, {"status": "uploaded"})
+
+
+def _handle_get_document_status(user_id: str) -> dict:
+    with _transaction(user_id) as cur:
+        return _json_response(200, {"status": documents.overall_status(cur, user_id)})
+
+
+def _route_document(method: str, path: str, event: dict, user_id: str) -> dict | None:
+    """Answer an identity-document route, or None when the path is not one."""
+    if path == _PATH_DOCUMENT:
+        if method == "POST":
+            return _handle_create_document(event, user_id)
+        if method == "GET":
+            return _handle_get_document_status(user_id)
+        return None
+    match = _DOCUMENT_COMPLETE_PATH.match(path)
+    if match and method == "POST":
+        return _handle_complete_document(user_id, match.group("document_id"))
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -361,6 +472,10 @@ def _dispatch(event: dict, user_id: str) -> dict:
     if method == "POST" and path == _PATH_PROFILE_SELFIE:
         return _handle_post_profile_selfie(event, user_id)
 
+    document_response = _route_document(method, path, event, user_id)
+    if document_response is not None:
+        return document_response
+
     logger.warning(
         "unmatched_route",
         extra={"method": method, "path": path},
@@ -406,4 +521,7 @@ def handler(event: dict, context: object) -> dict:
         },
     )
 
-    return _dispatch(event, user_id)
+    try:
+        return _dispatch(event, user_id)
+    except documents.DocumentError as error:
+        return _json_response(error.status_code, {"error": error.error})

@@ -16,7 +16,11 @@ _src_root = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
 )
 
+_function_dir = os.path.normpath(os.path.join(_src_root, "functions", "uploads"))
+
 _layer_paths = [
+    _function_dir,
+    os.path.join(_src_root, "shared"),
     os.path.join(_src_root, "layers", "db"),
     os.path.join(_src_root, "layers", "observability"),
 ]

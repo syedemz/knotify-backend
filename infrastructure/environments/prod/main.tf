@@ -73,6 +73,18 @@ locals {
     subnet_ids         = one(module.networking[*].private_subnet_ids)
     security_group_ids = [one(module.networking[*].lambda_security_group_id)]
   }
+
+  # CloudFront signing config for knotify_obs.photo_visibility (story 16.F2.7).
+  # Merged into every Lambda that returns display_photo. The role of each of those
+  # Lambdas also gets GetSecretValue on exactly the two secrets (iam_roles module).
+  photo_signing_env = {
+    MALE_CF_DOMAIN               = module.photos_cloudfront.male_cf_domain
+    FEMALE_CF_DOMAIN             = module.photos_cloudfront.female_cf_domain
+    MALE_CF_KEY_PAIR_ID          = module.photos_cloudfront.male_cf_key_pair_id
+    FEMALE_CF_KEY_PAIR_ID        = module.photos_cloudfront.female_cf_key_pair_id
+    MALE_CF_SIGNING_KEY_SECRET   = module.photos_cloudfront.male_cf_signing_key_secret_name
+    FEMALE_CF_SIGNING_KEY_SECRET = module.photos_cloudfront.female_cf_signing_key_secret_name
+  }
 }
 
 module "networking" {
@@ -175,6 +187,13 @@ module "db_layer" {
   zip_path    = "${path.module}/../../../build/knotify-db-layer.zip"
 }
 
+module "image_layer" {
+  source = "../../modules/layers/image"
+
+  environment = var.environment
+  zip_path    = "${path.module}/../../../build/knotify-image-layer.zip"
+}
+
 # ---------------------------------------------------------------------------
 # IAM roles — story 3.4
 #
@@ -222,6 +241,14 @@ module "iam_roles" {
   # Scope push_fanout DynamoDB data-plane permissions on PushNotificationTokens (story 8.10).
   push_notification_tokens_table_arn = module.dynamodb.push_notification_tokens_arn
 
+  # Scope the news_ingest role's PutItem and Query to the NewsArticles table (story 16.F5.1).
+  news_articles_table_arn = module.dynamodb.news_articles_arn
+
+  # Scope the reels_ingest role to the two reels tables and the YouTube key secret (story 16.F6.1).
+  reels_table_arn             = module.dynamodb.reels_arn
+  reel_channels_table_arn     = module.dynamodb.reel_channels_arn
+  youtube_api_key_secret_name = var.youtube_api_key_secret_name
+
   # Scope push_fanout Secrets Manager permission to the prod Expo push credential ARN.
   # Forward reference — Terraform resolves this after the secret resource below is declared.
   expo_push_secret_arn = aws_secretsmanager_secret.expo_push_credential.arn
@@ -235,6 +262,7 @@ module "iam_roles" {
     module.deactivate_chat_rooms.lambda_arn,
     module.soft_delete_aurora.lambda_arn,
     module.delete_dynamodb_personal_data.lambda_arn,
+    module.delete_user_files.lambda_arn,
     module.anonymize_chat_messages.lambda_arn,
     module.hard_delete_user_chat_messages.lambda_arn,
     module.hard_purge.lambda_arn,
@@ -264,6 +292,11 @@ module "iam_roles" {
   # secrets (story 15.F1.6). Forward references resolved after module "photos_cloudfront".
   male_cf_signing_key_secret_arn   = module.photos_cloudfront.male_cf_signing_key_secret_arn
   female_cf_signing_key_secret_arn = module.photos_cloudfront.female_cf_signing_key_secret_arn
+
+  # Scope uploads_writer role's access to the identity-document bucket and its KMS
+  # key (story 16.F3.1). No other role is given either.
+  identity_documents_bucket_arn  = module.identity_documents.bucket_arn
+  identity_documents_kms_key_arn = module.identity_documents.kms_key_arn
 }
 
 # ---------------------------------------------------------------------------
@@ -642,7 +675,7 @@ module "profile" {
 
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.photo_signing_env, {
     DB_SECRET_NAME = "knotify-${var.environment}-app-user-credential"
     EDGE_SECRET    = module.cloudfront.edge_secret
 
@@ -658,6 +691,10 @@ module "profile" {
     # and selfie_key against the bucket for the user's sex.
     MALE_BUCKET_NAME   = module.s3.male_bucket_name
     FEMALE_BUCKET_NAME = module.s3.female_bucket_name
+
+    # Name of the knotify-photos Lambda — PATCH /v1/profile/me starts the
+    # background import of legacy profile_image_keys through it (story 16.F2.4).
+    PHOTOS_FUNCTION_NAME = "knotify-photos-${var.environment}"
   })
 }
 
@@ -750,7 +787,7 @@ module "blocks" {
 
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.photo_signing_env, {
     DB_SECRET_NAME   = "knotify-${var.environment}-app-user-credential"
     EDGE_SECRET      = module.cloudfront.edge_secret
     TABLE_CHAT_ROOMS = module.dynamodb.chat_rooms_table_name
@@ -825,7 +862,7 @@ module "friends" {
 
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.photo_signing_env, {
     DB_SECRET_NAME      = "knotify-${var.environment}-app-user-credential"
     EDGE_SECRET         = module.cloudfront.edge_secret
     TABLE_CHAT_ROOMS    = module.dynamodb.chat_rooms_table_name
@@ -929,7 +966,7 @@ module "bookmarks" {
 
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.photo_signing_env, {
     DB_SECRET_NAME = "knotify-${var.environment}-app-user-credential"
     EDGE_SECRET    = module.cloudfront.edge_secret
   })
@@ -1007,7 +1044,7 @@ module "match" {
 
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.photo_signing_env, {
     DB_SECRET_NAME = "knotify-${var.environment}-app-user-credential"
     EDGE_SECRET    = module.cloudfront.edge_secret
   })
@@ -1556,6 +1593,50 @@ module "hard_delete_user_chat_messages" {
 }
 
 # ---------------------------------------------------------------------------
+# delete_user_files Lambda - story 16.F7.1
+#
+# Deletes every version of the user's files (folders <h>/ and Incoming/<h>/) in
+# both photo buckets and the identity-document bucket. Called from both
+# branches of the account-deletion state machine.
+# Placement: OUTSIDE the VPC - S3 only, no database.
+# ---------------------------------------------------------------------------
+
+module "delete_user_files" {
+  source = "../../modules/delete_user_files"
+
+  function_name        = "knotify-delete-user-files-${var.environment}"
+  filename             = "${path.module}/../../../build/delete_user_files.zip"
+  role_arn             = module.iam_roles.role_arns["delete_user_files"]
+  male_bucket_name     = module.s3.male_bucket_name
+  female_bucket_name   = module.s3.female_bucket_name
+  document_bucket_name = module.identity_documents.bucket_name
+}
+
+# ---------------------------------------------------------------------------
+# orphan_photo_sweep Lambda - story 16.F7.1
+#
+# Daily sweep of photo folders that no user_photos row refers to and that are
+# older than a day. DRY RUN by default: it only logs counts until dry_run is set
+# to false here, after the owner has read a dry run's counts on this environment.
+# Placement: INSIDE the VPC when Aurora is used (reads user_photos).
+# ---------------------------------------------------------------------------
+
+module "orphan_photo_sweep" {
+  source = "../../modules/orphan_photo_sweep"
+
+  function_name      = "knotify-orphan-photo-sweep-${var.environment}"
+  filename           = "${path.module}/../../../build/orphan_photo_sweep.zip"
+  role_arn           = module.iam_roles.role_arns["orphan_photo_sweep"]
+  layers             = [module.db_layer.layer_arn, module.observability_layer.layer_arn]
+  db_secret_name     = "knotify-${var.environment}-app-user-credential"
+  db_env_vars        = local.db_env_vars
+  vpc_config         = local.db_vpc_config
+  male_bucket_name   = module.s3.male_bucket_name
+  female_bucket_name = module.s3.female_bucket_name
+  dry_run            = true
+}
+
+# ---------------------------------------------------------------------------
 # step_functions — account-deletion state machine — story 9.1 (prod mirror)
 #
 # PROD NOTE: authored for `terraform plan`; apply gated per PROD_CUTOVER.md.
@@ -1574,6 +1655,7 @@ module "step_functions" {
     deactivate_chat_rooms      = module.deactivate_chat_rooms.lambda_arn
     soft_delete_aurora         = module.soft_delete_aurora.lambda_arn
     delete_dynamodb_personal   = module.delete_dynamodb_personal_data.lambda_arn
+    delete_user_files          = module.delete_user_files.lambda_arn
     anonymize_chat_messages    = module.anonymize_chat_messages.lambda_arn
     hard_purge_now             = module.hard_purge.lambda_arn
     hard_delete_user_chat_msgs = module.hard_delete_user_chat_messages.lambda_arn
@@ -1679,6 +1761,24 @@ module "s3" {
   # Prod always has the networking module active (use_supabase = false).
   vpc_id                  = one(module.networking[*].vpc_id)
   private_route_table_ids = one(module.networking[*].private_route_table_ids)
+
+  # Story 16.F7.1: let VPC-attached Lambdas reach the identity-document bucket
+  # through the gateway endpoint (F3.2 flagged this as a prod blocker).
+  identity_documents_bucket_arn = module.identity_documents.bucket_arn
+}
+
+# ---------------------------------------------------------------------------
+# Identity-document bucket — story 16.F3.1
+#
+# One bucket for the ID documents of both sexes, kept apart from the photo
+# buckets: own KMS key, no CloudFront, only the uploads Lambda role can write or
+# read objects. The bucket name is passed to the uploads Lambda below.
+# ---------------------------------------------------------------------------
+
+module "identity_documents" {
+  source = "../../modules/identity_documents"
+
+  environment = var.environment
 }
 
 # ---------------------------------------------------------------------------
@@ -1716,6 +1816,11 @@ module "uploads" {
     EDGE_SECRET        = module.cloudfront.edge_secret
     MALE_BUCKET_NAME   = module.s3.male_bucket_name
     FEMALE_BUCKET_NAME = module.s3.female_bucket_name
+    # Identity-document bucket — story 16.F3.1
+    DOCUMENT_BUCKET_NAME = module.identity_documents.bucket_name
+    # Selfie gate � story 16.F3.2. "true" makes POST /v1/profile/selfie answer
+    # 409 document_required until the user has an uploaded identity document.
+    REQUIRE_IDENTITY_DOCUMENT = tostring(var.require_identity_document)
     # CloudFront signed-URL config — story 15.F1.6
     MALE_CF_DOMAIN               = module.photos_cloudfront.male_cf_domain
     FEMALE_CF_DOMAIN             = module.photos_cloudfront.female_cf_domain
@@ -1753,6 +1858,32 @@ resource "aws_apigatewayv2_route" "post_profile_selfie" {
   authorizer_id      = module.api_gateway.authorizer_id
 }
 
+# Identity documents (story 16.F3.2): same uploads Lambda; the permission below
+# already covers /v1/profile* so it needs no change.
+resource "aws_apigatewayv2_route" "post_identity_document" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/profile/identity-document"
+  target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "get_identity_document" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/profile/identity-document"
+  target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "post_identity_document_complete" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "POST /v1/profile/identity-document/{documentId}/complete"
+  target             = "integrations/${aws_apigatewayv2_integration.uploads.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
 resource "aws_lambda_permission" "uploads_api_gateway" {
   statement_id  = "AllowUploadsAPIGatewayInvoke"
   action        = "lambda:InvokeFunction"
@@ -1760,6 +1891,194 @@ resource "aws_lambda_permission" "uploads_api_gateway" {
   qualifier     = "live"
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/profile*"
+}
+
+# ---------------------------------------------------------------------------
+# knotify-photos Lambda — story 16.F2.3 (prod mirror)
+#
+# PROD NOTE: authored for `terraform plan`; apply gated per PROD_CUTOVER.md.
+#
+# Photo gallery: POST/GET/DELETE /v1/profile/gallery and the per-photo
+# complete / status / delete / set-main routes. The same function processes
+# uploaded photos in the background (asynchronous self-invoke).
+#
+# The legacy POST /v1/profile/photos route above stays on the uploads Lambda
+# until story 16.F7.3.
+# ---------------------------------------------------------------------------
+
+module "photos" {
+  source = "../../modules/photos_gallery"
+
+  environment = var.environment
+  filename    = "${path.module}/../../../build/photos.zip"
+  role_arn    = module.iam_roles.role_arns["photos_writer"]
+
+  layers = [
+    module.observability_layer.layer_arn,
+    module.db_layer.layer_arn,
+    module.image_layer.layer_arn,
+  ]
+
+  vpc_config = {
+    subnet_ids         = one(module.networking[*].private_subnet_ids)
+    security_group_ids = [one(module.networking[*].lambda_security_group_id)]
+  }
+
+  environment_variables = merge(local.db_env_vars, {
+    DB_SECRET_NAME     = "knotify-${var.environment}-app-user-credential"
+    EDGE_SECRET        = module.cloudfront.edge_secret
+    MALE_BUCKET_NAME   = module.s3.male_bucket_name
+    FEMALE_BUCKET_NAME = module.s3.female_bucket_name
+    # CloudFront signed-URL config (same as the uploads Lambda)
+    MALE_CF_DOMAIN               = module.photos_cloudfront.male_cf_domain
+    FEMALE_CF_DOMAIN             = module.photos_cloudfront.female_cf_domain
+    MALE_CF_KEY_PAIR_ID          = module.photos_cloudfront.male_cf_key_pair_id
+    FEMALE_CF_KEY_PAIR_ID        = module.photos_cloudfront.female_cf_key_pair_id
+    MALE_CF_SIGNING_KEY_SECRET   = module.photos_cloudfront.male_cf_signing_key_secret_name
+    FEMALE_CF_SIGNING_KEY_SECRET = module.photos_cloudfront.female_cf_signing_key_secret_name
+  })
+
+  api_id            = module.api_gateway.api_id
+  api_execution_arn = module.api_gateway.api_execution_arn
+  authorizer_id     = module.api_gateway.authorizer_id
+}
+
+# ---------------------------------------------------------------------------
+# news_ingest Lambda — story 16.F5.1 (prod mirror)
+#
+# PROD NOTE: authored for `terraform plan`; apply gated per PROD_CUTOVER.md.
+#
+# Hourly (var.news_refresh_rate) EventBridge schedule: reads the reviewed feed
+# list news_feeds.json, takes the newest items of each enabled feed and stores
+# the new ones in the NewsArticles table. One alarm per enabled feed fires when
+# it yields nothing usable for 24 hours.
+#
+# Placement: OUTSIDE the VPC — needs the internet, uses no database. No layers.
+# ---------------------------------------------------------------------------
+
+module "news_ingest" {
+  source = "../../modules/news_ingest"
+
+  function_name     = "knotify-news-ingest-${var.environment}"
+  filename          = "${path.module}/../../../build/news_ingest.zip"
+  role_arn          = module.iam_roles.role_arns["news_ingest"]
+  table_name        = module.dynamodb.news_articles_table_name
+  feeds_file        = "${path.module}/../../src/functions/news_ingest/news_feeds.json"
+  news_refresh_rate = var.news_refresh_rate
+}
+
+# ---------------------------------------------------------------------------
+# reels_ingest Lambda - story 16.F6.1
+#
+# Reads the active channels of the ReelChannels table every
+# var.reels_ingest_rate (default 3 hours) and stores new YouTube Shorts in the
+# Reels table; a daily task rechecks every stored video and a daily task finds
+# new channel candidates. The YouTube API key lives in Secrets Manager under
+# var.youtube_api_key_secret_name and is created by the owner, not by Terraform.
+# Channels are managed with scripts/manage_channels.py, no deploy needed.
+#
+# Placement: OUTSIDE the VPC - needs the internet, uses no database. No layers.
+# ---------------------------------------------------------------------------
+
+module "reels_ingest" {
+  source = "../../modules/reels_ingest"
+
+  function_name               = "knotify-reels-ingest-${var.environment}"
+  filename                    = "${path.module}/../../../build/reels_ingest.zip"
+  role_arn                    = module.iam_roles.role_arns["reels_ingest"]
+  reels_table_name            = module.dynamodb.reels_table_name
+  reel_channels_table_name    = module.dynamodb.reel_channels_table_name
+  youtube_api_key_secret_name = var.youtube_api_key_secret_name
+  reels_ingest_rate           = var.reels_ingest_rate
+}
+
+# ---------------------------------------------------------------------------
+# news_reader Lambda - story 16.F5.2
+#
+# One route: GET /v1/news (JWT authorizer). Reads the NewsArticles table with
+# dynamodb:Query only (news_reader role). Placed in the VPC like push_tokens,
+# to reach the DynamoDB endpoint; local.db_vpc_config is null with Supabase.
+# No layers.
+# ---------------------------------------------------------------------------
+
+module "news_reader" {
+  source = "../../modules/news_reader"
+
+  function_name = "knotify-news-reader-${var.environment}"
+  filename      = "${path.module}/../../../build/news_reader.zip"
+  role_arn      = module.iam_roles.role_arns["news_reader"]
+  table_name    = module.dynamodb.news_articles_table_name
+  vpc_config    = local.db_vpc_config
+}
+
+resource "aws_apigatewayv2_integration" "news_reader" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.news_reader.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "get_news" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/news"
+  target             = "integrations/${aws_apigatewayv2_integration.news_reader.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# source_arn uses api_execution_arn (NOT default_stage_arn) per hotfix #86.
+resource "aws_lambda_permission" "news_reader_api_gateway" {
+  statement_id  = "AllowNewsReaderAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.news_reader.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/news"
+}
+
+# ---------------------------------------------------------------------------
+# reels_reader Lambda - story 16.F6.2
+#
+# One route: GET /v1/reels (JWT authorizer). Reads the Reels table with
+# dynamodb:Query only (reels_reader role). Placed in the VPC like push_tokens,
+# to reach the DynamoDB endpoint; local.db_vpc_config is null with Supabase.
+# No layers.
+# ---------------------------------------------------------------------------
+
+module "reels_reader" {
+  source = "../../modules/reels_reader"
+
+  function_name   = "knotify-reels-reader-${var.environment}"
+  filename        = "${path.module}/../../../build/reels_reader.zip"
+  role_arn        = module.iam_roles.role_arns["reels_reader"]
+  table_name      = module.dynamodb.reels_table_name
+  enabled_sources = var.reels_enabled_sources
+  vpc_config      = local.db_vpc_config
+}
+
+resource "aws_apigatewayv2_integration" "reels_reader" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.reels_reader.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "get_reels" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/reels"
+  target             = "integrations/${aws_apigatewayv2_integration.reels_reader.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# source_arn uses api_execution_arn (NOT default_stage_arn) per hotfix #86.
+resource "aws_lambda_permission" "reels_reader_api_gateway" {
+  statement_id  = "AllowReelsReaderAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.reels_reader.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/reels"
 }
 
 # ---------------------------------------------------------------------------
@@ -1781,7 +2100,7 @@ module "notifications_reader" {
   role_arn      = module.iam_roles.role_arns["notifications_reader"]
 
   db_secret_name = "knotify-${var.environment}-app-user-credential"
-  db_env_vars    = local.db_env_vars
+  db_env_vars    = merge(local.db_env_vars, local.photo_signing_env)
 
   layers = [
     module.observability_layer.layer_arn,

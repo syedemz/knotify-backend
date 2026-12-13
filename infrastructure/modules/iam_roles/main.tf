@@ -28,6 +28,17 @@ locals {
 
   # Shared ARN prefix used in all inline policy resource ARN patterns.
   sm_arn_prefix = "arn:${data.aws_partition.current.partition}:secretsmanager:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
+
+  # Bucket ARNs used by the file-deletion roles (story 16.F7.1). The fallbacks
+  # are exact-prefix patterns used only in isolated module tests where the
+  # s3 / identity_documents modules are not wired.
+  photo_bucket_arns = [
+    var.male_photo_bucket_arn != "" ? var.male_photo_bucket_arn : "arn:aws:s3:::knotify-photos-male-*",
+    var.female_photo_bucket_arn != "" ? var.female_photo_bucket_arn : "arn:aws:s3:::knotify-photos-female-*",
+  ]
+  delete_user_files_bucket_arns = concat(local.photo_bucket_arns, [
+    var.identity_documents_bucket_arn != "" ? var.identity_documents_bucket_arn : "arn:aws:s3:::knotify-profile-validation-documents-*",
+  ])
 }
 
 # ---------------------------------------------------------------------------
@@ -530,6 +541,34 @@ resource "aws_iam_role_policy" "aurora_writer_invoke_refresh" {
   name   = "aurora-writer-invoke-refresh"
   role   = aws_iam_role.aurora_writer.name
   policy = data.aws_iam_policy_document.aurora_writer_invoke_refresh.json
+}
+
+# ---------------------------------------------------------------------------
+# Role: aurora_writer — lambda:InvokeFunction on knotify-photos (story 16.F2.4)
+#
+# PATCH /v1/profile/me imports legacy profile_image_keys by invoking the
+# knotify-photos Lambda asynchronously (one event per key). Scoped to that one
+# function; the ARN is built from the deterministic function name, as for the
+# photos_writer self-invoke below.
+# ---------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "aurora_writer_invoke_photos" {
+  statement {
+    sid    = "InvokePhotosLambdaForLegacyImport"
+    effect = "Allow"
+    actions = [
+      "lambda:InvokeFunction",
+    ]
+    resources = [
+      "arn:${data.aws_partition.current.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:knotify-photos-${var.environment}",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "aurora_writer_invoke_photos" {
+  name   = "aurora-writer-invoke-photos"
+  role   = aws_iam_role.aurora_writer.name
+  policy = data.aws_iam_policy_document.aurora_writer_invoke_photos.json
 }
 
 # ---------------------------------------------------------------------------
@@ -1968,6 +2007,56 @@ resource "aws_iam_role_policy" "uploads_writer_s3_put" {
   policy = data.aws_iam_policy_document.uploads_writer_s3_put.json
 }
 
+# Identity-document bucket (story 16.F3.1). The uploads Lambda is the only role
+# with access: it signs presigned POSTs into Incoming/, reads the first bytes
+# of the upload, copies it to its final key, and deletes the Incoming copy and
+# the user's earlier document (story 16.F3.2). ListBucket is granted only so a
+# missing upload answers NoSuchKey instead of AccessDenied. The bucket is
+# versioned, so replacing a document lists the key's versions
+# (ListBucketVersions) and removes each one (DeleteObjectVersion); a plain delete
+# would leave a readable noncurrent version. The KMS key is the
+# bucket's own key; no other role is granted it.
+data "aws_iam_policy_document" "uploads_writer_identity_documents" {
+  statement {
+    sid    = "IdentityDocumentObjects"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+      "s3:DeleteObjectVersion",
+    ]
+    resources = [
+      var.identity_documents_bucket_arn != "" ? "${var.identity_documents_bucket_arn}/*" : "arn:aws:s3:::knotify-profile-validation-documents-*/*",
+    ]
+  }
+
+  statement {
+    sid       = "IdentityDocumentBucketList"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
+    resources = [var.identity_documents_bucket_arn != "" ? var.identity_documents_bucket_arn : "arn:aws:s3:::knotify-profile-validation-documents-*"]
+  }
+
+  statement {
+    sid    = "IdentityDocumentKey"
+    effect = "Allow"
+    actions = [
+      "kms:GenerateDataKey",
+      "kms:Decrypt",
+    ]
+    resources = [
+      var.identity_documents_kms_key_arn != "" ? var.identity_documents_kms_key_arn : "arn:aws:kms:*:*:key/*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "uploads_writer_identity_documents" {
+  name   = "uploads-writer-identity-documents"
+  role   = aws_iam_role.uploads_writer.name
+  policy = data.aws_iam_policy_document.uploads_writer_identity_documents.json
+}
+
 # GetSecretValue on the CloudFront signing key secrets so any Lambda using
 # sign_photo_url (knotify_obs._sign_url) can fetch the RSA private key PEM.
 # ARN fallback patterns used in IAM unit tests (photos_cloudfront module not
@@ -1990,6 +2079,361 @@ resource "aws_iam_role_policy" "uploads_writer_cf_signing_keys" {
   name   = "uploads-writer-cf-signing-keys"
   role   = aws_iam_role.uploads_writer.name
   policy = data.aws_iam_policy_document.uploads_writer_cf_signing_keys.json
+}
+
+# ---------------------------------------------------------------------------
+# GetSecretValue on the two CloudFront signing key secrets for every Lambda
+# that returns display_photo through knotify_obs.photo_visibility (story
+# 16.F2.7): match (aurora_reader_match), bookmarks + profile (aurora_writer),
+# blocks (blocks_writer), friends (friends_writer), notifications
+# (notifications_reader). Exactly those two secrets, nothing else.
+# NOTE: aurora_writer is also used by the soft-delete and hard-purge Lambdas, so
+# they get the same read access until that role is split.
+# ---------------------------------------------------------------------------
+locals {
+  display_photo_role_names = {
+    aurora_reader_match  = aws_iam_role.aurora_reader_match.name
+    aurora_writer        = aws_iam_role.aurora_writer.name
+    blocks_writer        = aws_iam_role.blocks_writer.name
+    friends_writer       = aws_iam_role.friends_writer.name
+    notifications_reader = aws_iam_role.notifications_reader.name
+  }
+}
+
+resource "aws_iam_role_policy" "display_photo_cf_signing_keys" {
+  for_each = local.display_photo_role_names
+
+  name   = "display-photo-cf-signing-keys"
+  role   = each.value
+  policy = data.aws_iam_policy_document.uploads_writer_cf_signing_keys.json
+}
+
+# ===========================================================================
+# Role: photos_writer (story 16.F2.3)
+#
+# For the knotify-photos Lambda: the profile photo gallery API and, in the same
+# function, the background photo processing.
+#
+# Permissions:
+#   - VPC access (ENI attachment), same as every domain Lambda
+#   - GetSecretValue on the app_user credential (users / user_photos access)
+#   - GetSecretValue on the CloudFront signing keys (clear URLs for the owner)
+#   - S3 object access on both photo buckets: PutObject (presigned POST signing,
+#     variants, main copy), GetObject (read the original, copy source),
+#     DeleteObject (original, variants, main folder). ListBucket is granted
+#     only so a missing original answers NoSuchKey instead of AccessDenied;
+#     the handler never lists.
+#   - lambda:InvokeFunction on its own function: `complete` starts the
+#     processing with an asynchronous self-invoke. The ARN is built from the
+#     deterministic function name; a reference to the function would be a
+#     dependency cycle (function -> role -> function).
+# ===========================================================================
+
+resource "aws_iam_role" "photos_writer" {
+  name               = "knotify-${var.environment}-photos-writer"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "photos_writer_vpc_access" {
+  role       = aws_iam_role.photos_writer.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+data "aws_iam_policy_document" "photos_writer_secrets" {
+  statement {
+    sid    = "ReadAppUserCredential"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+    ]
+    resources = [
+      "${local.sm_arn_prefix}:secret:knotify-${var.environment}-app-user-credential-*",
+    ]
+  }
+
+  statement {
+    sid    = "ReadCFSigningKeys"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+    ]
+    resources = [
+      var.male_cf_signing_key_secret_arn != "" ? var.male_cf_signing_key_secret_arn : "${local.sm_arn_prefix}:secret:knotify-*/cf-signing-key-male-*",
+      var.female_cf_signing_key_secret_arn != "" ? var.female_cf_signing_key_secret_arn : "${local.sm_arn_prefix}:secret:knotify-*/cf-signing-key-female-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "photos_writer_secrets" {
+  name   = "photos-writer-secrets"
+  role   = aws_iam_role.photos_writer.name
+  policy = data.aws_iam_policy_document.photos_writer_secrets.json
+}
+
+data "aws_iam_policy_document" "photos_writer_s3" {
+  statement {
+    sid    = "PhotoObjects"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+    ]
+    resources = [
+      var.male_photo_bucket_arn != "" ? "${var.male_photo_bucket_arn}/*" : "arn:aws:s3:::knotify-photos-male-*/*",
+      var.female_photo_bucket_arn != "" ? "${var.female_photo_bucket_arn}/*" : "arn:aws:s3:::knotify-photos-female-*/*",
+    ]
+  }
+
+  statement {
+    sid    = "PhotoBucketsList"
+    effect = "Allow"
+    actions = [
+      "s3:ListBucket",
+    ]
+    resources = [
+      var.male_photo_bucket_arn != "" ? var.male_photo_bucket_arn : "arn:aws:s3:::knotify-photos-male-*",
+      var.female_photo_bucket_arn != "" ? var.female_photo_bucket_arn : "arn:aws:s3:::knotify-photos-female-*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "photos_writer_s3" {
+  name   = "photos-writer-s3"
+  role   = aws_iam_role.photos_writer.name
+  policy = data.aws_iam_policy_document.photos_writer_s3.json
+}
+
+data "aws_iam_policy_document" "photos_writer_self_invoke" {
+  statement {
+    sid    = "InvokeOwnFunctionAsync"
+    effect = "Allow"
+    actions = [
+      "lambda:InvokeFunction",
+    ]
+    resources = [
+      "arn:${data.aws_partition.current.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:knotify-photos-${var.environment}",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "photos_writer_self_invoke" {
+  name   = "photos-writer-self-invoke"
+  role   = aws_iam_role.photos_writer.name
+  policy = data.aws_iam_policy_document.photos_writer_self_invoke.json
+}
+
+# ===========================================================================
+# Role: news_ingest (story 16.F5.1)
+#
+# For the news_ingest Lambda (hourly EventBridge schedule): reads the reviewed
+# feed list shipped inside the function, fetches feeds and article pages from
+# the public internet, and writes articles to the NewsArticles table.
+#
+# OUTSIDE the VPC: it needs the internet and uses no database. Basic execution
+# (CloudWatch Logs) is enough. Per-feed metrics are CloudWatch Embedded Metric
+# Format log lines, so the role needs no cloudwatch:PutMetricData.
+#
+# DynamoDB, NewsArticles only:
+#   dynamodb:Query   - the URLs already stored for a category (dedupe)
+#   dynamodb:PutItem - write a new article
+# ===========================================================================
+
+resource "aws_iam_role" "news_ingest" {
+  name               = "knotify-${var.environment}-news-ingest"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "news_ingest_basic_execution" {
+  role       = aws_iam_role.news_ingest.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "news_ingest_dynamodb" {
+  statement {
+    sid    = "NewsArticlesQueryAndPut"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+    ]
+    resources = [
+      var.news_articles_table_arn != "" ? var.news_articles_table_arn : "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/NewsArticles",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "news_ingest_dynamodb" {
+  name   = "news-ingest-dynamodb"
+  role   = aws_iam_role.news_ingest.name
+  policy = data.aws_iam_policy_document.news_ingest_dynamodb.json
+}
+
+# ===========================================================================
+# Role: news_reader (story 16.F5.2)
+#
+# For the news_reader Lambda behind GET /v1/news. Reads the NewsArticles table
+# and nothing else: no Postgres, no secrets, no other table, no writes.
+#
+# In the VPC (private subnets + lambda SG) to reach the DynamoDB gateway
+# endpoint, same as push_tokens; vpc_config is null with Supabase.
+#
+# DynamoDB, NewsArticles only:
+#   dynamodb:Query - the last 7 days of one category (no GSI, so the table ARN
+#                    is enough)
+# ===========================================================================
+
+resource "aws_iam_role" "news_reader" {
+  name               = "knotify-${var.environment}-news-reader"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "news_reader_vpc_access" {
+  role       = aws_iam_role.news_reader.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+data "aws_iam_policy_document" "news_reader_dynamodb" {
+  statement {
+    sid    = "NewsArticlesQuery"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+    ]
+    resources = [
+      var.news_articles_table_arn != "" ? var.news_articles_table_arn : "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/NewsArticles",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "news_reader_dynamodb" {
+  name   = "news-reader-dynamodb"
+  role   = aws_iam_role.news_reader.name
+  policy = data.aws_iam_policy_document.news_reader_dynamodb.json
+}
+
+# ===========================================================================
+# Role: reels_reader (story 16.F6.2)
+#
+# For the reels_reader Lambda behind GET /v1/reels. Reads the Reels table and
+# nothing else: no Postgres, no secrets, no other table, no writes.
+#
+# In the VPC (private subnets + lambda SG) to reach the DynamoDB gateway
+# endpoint, same as news_reader; vpc_config is null with Supabase.
+#
+# DynamoDB, Reels only:
+#   dynamodb:Query - every reel of the feed (no GSI, so the table ARN is enough)
+# ===========================================================================
+
+resource "aws_iam_role" "reels_reader" {
+  name               = "knotify-${var.environment}-reels-reader"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "reels_reader_vpc_access" {
+  role       = aws_iam_role.reels_reader.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+data "aws_iam_policy_document" "reels_reader_dynamodb" {
+  statement {
+    sid    = "ReelsQuery"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+    ]
+    resources = [
+      var.reels_table_arn != "" ? var.reels_table_arn : "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/Reels",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "reels_reader_dynamodb" {
+  name   = "reels-reader-dynamodb"
+  role   = aws_iam_role.reels_reader.name
+  policy = data.aws_iam_policy_document.reels_reader_dynamodb.json
+}
+
+# ===========================================================================
+# Role: reels_ingest (story 16.F6.1)
+#
+# For the reels_ingest Lambda (3-hourly ingest, daily recheck, daily discovery,
+# and on-demand runs). Calls the YouTube Data API over the public internet,
+# reads the API key from Secrets Manager and keeps two DynamoDB tables.
+#
+# OUTSIDE the VPC: it needs the internet and uses no database. Basic execution
+# (CloudWatch Logs) is enough. Metrics are CloudWatch Embedded Metric Format log
+# lines, so the role needs no cloudwatch:PutMetricData.
+#
+# DynamoDB, exact table ARNs (neither table has a GSI):
+#   Reels         Query      - which videos are stored; the recheck's list
+#                 PutItem    - store a new Short
+#                 DeleteItem - remove a video that no longer qualifies
+#   ReelChannels  Scan       - the channel list, read on every run
+#                 PutItem    - a discovered candidate (conditional: never overwrites)
+#                 UpdateItem - last_ingested_at / last_error after each channel
+#
+# Secrets Manager: GetSecretValue on the one YouTube key secret. The ARN ends in
+# the six random characters Secrets Manager appends to every secret name.
+# ===========================================================================
+
+resource "aws_iam_role" "reels_ingest" {
+  name               = "knotify-${var.environment}-reels-ingest"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "reels_ingest_basic_execution" {
+  role       = aws_iam_role.reels_ingest.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "reels_ingest_dynamodb" {
+  statement {
+    sid    = "ReelsQueryPutDelete"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:DeleteItem",
+    ]
+    resources = [
+      var.reels_table_arn != "" ? var.reels_table_arn : "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/Reels",
+    ]
+  }
+
+  statement {
+    sid    = "ReelChannelsScanPutUpdate"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Scan",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+    ]
+    resources = [
+      var.reel_channels_table_arn != "" ? var.reel_channels_table_arn : "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/ReelChannels",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "reels_ingest_dynamodb" {
+  name   = "reels-ingest-dynamodb"
+  role   = aws_iam_role.reels_ingest.name
+  policy = data.aws_iam_policy_document.reels_ingest_dynamodb.json
+}
+
+data "aws_iam_policy_document" "reels_ingest_youtube_key" {
+  statement {
+    sid       = "ReadYouTubeApiKey"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = ["${local.sm_arn_prefix}:secret:${var.youtube_api_key_secret_name}-??????"]
+  }
+}
+
+resource "aws_iam_role_policy" "reels_ingest_youtube_key" {
+  name   = "reels-ingest-youtube-key"
+  role   = aws_iam_role.reels_ingest.name
+  policy = data.aws_iam_policy_document.reels_ingest_youtube_key.json
 }
 
 # ===========================================================================
@@ -2121,4 +2565,111 @@ resource "aws_iam_role_policy" "can_request_reader_app_user_credential" {
   name   = "can-request-reader-app-user-credential"
   role   = aws_iam_role.can_request_reader.name
   policy = data.aws_iam_policy_document.can_request_reader_app_user_credential.json
+}
+
+# ===========================================================================
+# Role: delete_user_files (story 16.F7.1)
+#
+# For the knotify-delete-user-files Lambda: the account-deletion step that
+# removes every version of a user's files from both photo buckets and the
+# identity-document bucket. It only lists versions and deletes them by version
+# id, so it needs exactly two S3 actions and nothing else:
+#   s3:ListBucketVersions  on each bucket
+#   s3:DeleteObjectVersion on the objects of each bucket
+# It is NOT granted s3:GetObject / s3:GetObjectVersion / s3:PutObject, so it
+# cannot read or write a document. The document bucket's own policy denies
+# those three actions to every principal except uploads_writer and does not need
+# to change for this role. Deleting a version needs no KMS permission.
+#
+# OUTSIDE the VPC (S3 only, no database): AWSLambdaBasicExecutionRole is enough,
+# same as the other DynamoDB-only deletion steps.
+# ===========================================================================
+
+resource "aws_iam_role" "delete_user_files" {
+  name               = "knotify-${var.environment}-delete-user-files"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "delete_user_files_basic_execution" {
+  role       = aws_iam_role.delete_user_files.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "delete_user_files_s3" {
+  statement {
+    sid       = "ListVersionsOfUserFileBuckets"
+    effect    = "Allow"
+    actions   = ["s3:ListBucketVersions"]
+    resources = local.delete_user_files_bucket_arns
+  }
+
+  statement {
+    sid       = "DeleteVersionsOfUserFiles"
+    effect    = "Allow"
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = [for arn in local.delete_user_files_bucket_arns : "${arn}/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "delete_user_files_s3" {
+  name   = "delete-user-files-s3"
+  role   = aws_iam_role.delete_user_files.name
+  policy = data.aws_iam_policy_document.delete_user_files_s3.json
+}
+
+# ===========================================================================
+# Role: orphan_photo_sweep (story 16.F7.1)
+#
+# For the knotify-orphan-photo-sweep Lambda (daily). Reads user_photos to learn
+# which photo ids still have a row, lists object versions in the two PHOTO
+# buckets and deletes the versions of orphan photo folders. It has no access to
+# the identity-document bucket. VPC-attached like every Lambda that opens a
+# database connection.
+# ===========================================================================
+
+resource "aws_iam_role" "orphan_photo_sweep" {
+  name               = "knotify-${var.environment}-orphan-photo-sweep"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "orphan_photo_sweep_vpc_access" {
+  role       = aws_iam_role.orphan_photo_sweep.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+data "aws_iam_policy_document" "orphan_photo_sweep_app_user_credential" {
+  statement {
+    sid       = "ReadAppUserCredential"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = ["${local.sm_arn_prefix}:secret:knotify-${var.environment}-app-user-credential-*"]
+  }
+}
+
+resource "aws_iam_role_policy" "orphan_photo_sweep_app_user_credential" {
+  name   = "orphan-photo-sweep-app-user-credential"
+  role   = aws_iam_role.orphan_photo_sweep.name
+  policy = data.aws_iam_policy_document.orphan_photo_sweep_app_user_credential.json
+}
+
+data "aws_iam_policy_document" "orphan_photo_sweep_s3" {
+  statement {
+    sid       = "ListVersionsOfPhotoBuckets"
+    effect    = "Allow"
+    actions   = ["s3:ListBucketVersions"]
+    resources = local.photo_bucket_arns
+  }
+
+  statement {
+    sid       = "DeleteVersionsOfOrphanPhotos"
+    effect    = "Allow"
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = [for arn in local.photo_bucket_arns : "${arn}/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "orphan_photo_sweep_s3" {
+  name   = "orphan-photo-sweep-s3"
+  role   = aws_iam_role.orphan_photo_sweep.name
+  policy = data.aws_iam_policy_document.orphan_photo_sweep_s3.json
 }

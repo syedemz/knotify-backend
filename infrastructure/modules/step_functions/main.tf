@@ -41,12 +41,15 @@ resource "aws_cloudwatch_log_group" "account_deletion_sfn" {
 #   purge_immediately=false — soft-delete branch:
 #     DisableCognitoUser(disable) → DeactivateChatRooms →
 #     Parallel{SoftDeleteAurora, DeleteDynamoDBPersonalData,
+#              DeleteUserFiles (story 16.F7.1: every S3 version of the user's
+#              folders in both photo buckets and the document bucket),
 #              AnonymizeChatMessages (loop)} →
 #     DeleteCognitoUser(delete) → WriteAuditLog
 #
 #   purge_immediately=true — purge-immediately branch:
 #     DisableCognitoUser(disable) → DeactivateChatRooms →
 #     Parallel{SoftDeleteAurora→HardPurgeNow, DeleteDynamoDBPersonalData,
+#              DeleteUserFilesForPurge (story 16.F7.1),
 #              HardDeleteUserChatMessages (loop)} →
 #     DeleteCognitoUser(delete) → WriteAuditLog
 #
@@ -77,6 +80,7 @@ resource "aws_sfn_state_machine" "account_deletion" {
     deactivate_chat_rooms_arn      = var.lambda_arns.deactivate_chat_rooms
     soft_delete_aurora_arn         = var.lambda_arns.soft_delete_aurora
     delete_dynamodb_personal_arn   = var.lambda_arns.delete_dynamodb_personal
+    delete_user_files_arn          = var.lambda_arns.delete_user_files
     anonymize_chat_messages_arn    = var.lambda_arns.anonymize_chat_messages
     hard_purge_now_arn             = var.lambda_arns.hard_purge_now
     hard_delete_user_chat_msgs_arn = var.lambda_arns.hard_delete_user_chat_msgs

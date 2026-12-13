@@ -28,6 +28,7 @@
 #   T22 — OAC signing_behavior = always, signing_protocol = sigv4
 #   T23 — male bucket policy allows OAC service principal
 #   T24 — female bucket policy allows OAC service principal
+#   T25 — bucket policies allow only ProfileImages/ and MainProfilePic/ (story 16.F2.2)
 
 mock_provider "aws" {
   mock_data "aws_region" {
@@ -349,5 +350,52 @@ run "oac_signing_config" {
   assert {
     condition     = aws_cloudfront_origin_access_control.female.signing_protocol == "sigv4"
     error_message = "female OAC signing_protocol must be 'sigv4'"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# T25 � bucket policies allow only ProfileImages/ and MainProfilePic/ (story
+# 16.F2.2). Selfie/ and Incoming/ are not covered, so CloudFront cannot serve
+# them even with a valid signature. The live check (signed URL for a Selfie/
+# key returns 403) is src/tests/integration/test_cloudfront_signed_urls.py,
+# run after the group A merge.
+# ---------------------------------------------------------------------------
+run "male_bucket_policy_allows_only_public_photo_prefixes" {
+  command = plan
+
+  assert {
+    condition = (
+      toset(flatten([for s in data.aws_iam_policy_document.male_bucket_policy.statement : s.resources])) ==
+      toset([
+        "arn:aws:s3:::knotify-photos-male-test-aabbccdd/*/ProfileImages/*",
+        "arn:aws:s3:::knotify-photos-male-test-aabbccdd/*/MainProfilePic/*",
+      ])
+    )
+    error_message = "male bucket policy must allow exactly */ProfileImages/* and */MainProfilePic/*"
+  }
+
+  assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.male_bucket_policy.statement : s.actions == toset(["s3:GetObject"])])
+    error_message = "male bucket policy must allow only s3:GetObject"
+  }
+}
+
+run "female_bucket_policy_allows_only_public_photo_prefixes" {
+  command = plan
+
+  assert {
+    condition = (
+      toset(flatten([for s in data.aws_iam_policy_document.female_bucket_policy.statement : s.resources])) ==
+      toset([
+        "arn:aws:s3:::knotify-photos-female-test-aabbccdd/*/ProfileImages/*",
+        "arn:aws:s3:::knotify-photos-female-test-aabbccdd/*/MainProfilePic/*",
+      ])
+    )
+    error_message = "female bucket policy must allow exactly */ProfileImages/* and */MainProfilePic/*"
+  }
+
+  assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.female_bucket_policy.statement : s.actions == toset(["s3:GetObject"])])
+    error_message = "female bucket policy must allow only s3:GetObject"
   }
 }

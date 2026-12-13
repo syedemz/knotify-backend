@@ -1,9 +1,12 @@
 """
 knotify-friends Lambda handler.
 
-Implements seven HTTP API Gateway v2 routes:
+Implements nine HTTP API Gateway v2 routes:
   GET    /v1/friends                          — block-filtered friend list
-  DELETE /v1/friends/{userId}                 — remove a friendship
+                                               (rows carry photos_shared_by_me, story 16.F2.5)
+  DELETE /v1/friends/{userId}                 — remove a friendship (and photo grants)
+  PUT    /v1/friends/{userId}/photo-access    — grant a friend access to the caller's clear photos
+  DELETE /v1/friends/{userId}/photo-access    — withdraw that grant
   GET    /v1/friend-requests[?direction=incoming|outgoing]  — block-filtered requests
                                                              direction=incoming: only to_user_id=me
                                                              direction=outgoing: only from_user_id=me
@@ -67,7 +70,15 @@ from typing import Any
 
 import psycopg2.errors
 import knotify_db
-from knotify_obs import block_filter, chat_room_id, init_logger, is_blocked, require_profile_complete, with_edge_secret
+from knotify_obs import (
+    block_filter,
+    chat_room_id,
+    init_logger,
+    is_blocked,
+    photo_visibility,
+    require_profile_complete,
+    with_edge_secret,
+)
 
 # ---------------------------------------------------------------------------
 # Module-level singletons (cold-start optimization)
@@ -122,10 +133,10 @@ def _get_dynamo():
 # ---------------------------------------------------------------------------
 
 _DECK_VIEW_COLS = (
-    "u.user_id, u.first_name, u.last_name, u.sex, u.age, u.photo_url, "
+    "u.user_id, u.first_name, u.last_name, u.sex, u.age, "
     "u.username, u.job_title, u.current_residence_city, "
     "u.current_residence_country, u.resident_country_code, "
-    "u.chosen_profile_avatar, u.profile_complete_verified"
+    "u.profile_complete_verified"
 )
 
 # ---------------------------------------------------------------------------
@@ -137,10 +148,13 @@ _DECK_VIEW_COLS = (
 # The UNION deduplicates (a user can appear in only one ordering).
 _SELECT_FRIENDS_SQL = (
     "WITH friends_as_a AS ("
-    "  SELECT u.user_id, u.first_name, u.last_name, u.sex, u.age, u.photo_url, "
+    "  SELECT u.user_id, u.first_name, u.last_name, u.sex, u.age, "
     "         u.username, u.job_title, u.current_residence_city, "
     "         u.current_residence_country, u.resident_country_code, "
-    "         u.chosen_profile_avatar, u.profile_complete_verified "
+    "         u.profile_complete_verified, "
+    "         EXISTS (SELECT 1 FROM photo_access_grants g "
+    "                 WHERE g.owner_id = %s::uuid AND g.viewer_id = u.user_id) "
+    "           AS photos_shared_by_me "
     "  FROM friendships f "
     "  JOIN users u ON u.user_id = f.user_b "
     "  WHERE f.user_a = %s::uuid "
@@ -148,10 +162,13 @@ _SELECT_FRIENDS_SQL = (
     "    AND u.deleted_at IS NULL"
     "),"
     " friends_as_b AS ("
-    "  SELECT u.user_id, u.first_name, u.last_name, u.sex, u.age, u.photo_url, "
+    "  SELECT u.user_id, u.first_name, u.last_name, u.sex, u.age, "
     "         u.username, u.job_title, u.current_residence_city, "
     "         u.current_residence_country, u.resident_country_code, "
-    "         u.chosen_profile_avatar, u.profile_complete_verified "
+    "         u.profile_complete_verified, "
+    "         EXISTS (SELECT 1 FROM photo_access_grants g "
+    "                 WHERE g.owner_id = %s::uuid AND g.viewer_id = u.user_id) "
+    "           AS photos_shared_by_me "
     "  FROM friendships f "
     "  JOIN users u ON u.user_id = f.user_a "
     "  WHERE f.user_b = %s::uuid "
@@ -168,6 +185,47 @@ _DELETE_FRIENDSHIP_SQL = """
 DELETE FROM friendships
 WHERE (user_a = %s::uuid AND user_b = %s::uuid)
    OR (user_a = %s::uuid AND user_b = %s::uuid)
+"""
+
+# Photo access grants between a pair, in both directions (story 16.F2.5). Runs in
+# the same transaction as the friendship DELETE so a friendship never ends while a
+# grant survives. Parameters: (x, y, y, x).
+_DELETE_PAIR_GRANTS_SQL = """
+DELETE FROM photo_access_grants
+WHERE (owner_id = %s::uuid AND viewer_id = %s::uuid)
+   OR (owner_id = %s::uuid AND viewer_id = %s::uuid)
+"""
+
+# PUT/DELETE /v1/friends/{userId}/photo-access (story 16.F2.5).
+# Locks the caller's own users row (same lock the photo-settings transaction
+# takes) so a grant cannot race with the avatar being switched on.
+_SELECT_OWN_AVATAR_ACTIVE_SQL = """
+SELECT avatar_active
+FROM users
+WHERE user_id = %s::uuid
+FOR UPDATE
+"""
+
+# The target must be a friend and still live (soft-deleted friends keep their
+# friendship row for 30 days). Parameters: (target_id, user_a, user_b).
+_SELECT_LIVE_FRIEND_SQL = """
+SELECT 1
+FROM friendships f
+JOIN users u ON u.user_id = %s::uuid
+WHERE f.user_a = %s::uuid
+  AND f.user_b = %s::uuid
+  AND u.deleted_at IS NULL
+"""
+
+_INSERT_GRANT_SQL = """
+INSERT INTO photo_access_grants (owner_id, viewer_id)
+VALUES (%s::uuid, %s::uuid)
+ON CONFLICT (owner_id, viewer_id) DO NOTHING
+"""
+
+_DELETE_GRANT_SQL = """
+DELETE FROM photo_access_grants
+WHERE owner_id = %s::uuid AND viewer_id = %s::uuid
 """
 
 # Soft-deleted users keep their rows (and their pending requests) for 30 days.
@@ -706,9 +764,9 @@ def _handle_get_friends(event: dict, user_id: str, user_sex: str) -> dict:
 
     sql = _SELECT_FRIENDS_SQL.format(bf_user_a=bf_user_a, bf_user_b=bf_user_b)
 
-    # Parameters: user_id (user_a CTE), user_id (twice for bf_user_b),
-    #             user_id (user_b CTE), user_id (twice for bf_user_a)
-    params = (user_id, user_id, user_id, user_id, user_id, user_id)
+    # Parameters per CTE: photos_shared_by_me owner, friendship side, and the two
+    # block_filter bindings. All are the caller, so 2 x 4 = 8 bindings.
+    params = (user_id,) * 8
 
     conn = _get_conn()
     try:
@@ -717,13 +775,18 @@ def _handle_get_friends(event: dict, user_id: str, user_sex: str) -> dict:
                 cur.execute(sql, params)
                 rows = cur.fetchall()
                 description = cur.description
+                # Story 16.F2.8: display_photo at FRIEND tier (friends only; the
+                # resolver reads live rows and never returns a gallery here).
+                friends = [_row_to_dict(row, description) for row in rows]
+                photo_visibility.attach_display_photos(
+                    cur, friends, user_id, photo_visibility.Tier.FRIEND
+                )
     except Exception:
         conn.close()
         global _conn
         _conn = None
         raise
 
-    friends = [_row_to_dict(row, description) for row in rows]
     return _json_response(200, {"friends": friends})
 
 
@@ -754,6 +817,12 @@ def _handle_delete_friend(event: dict, user_id: str, user_sex: str) -> dict:
                     _DELETE_FRIENDSHIP_SQL,
                     (user_a, user_b, user_b, user_a),
                 )
+                # Photo grants end with the friendship, both directions, same
+                # transaction (story 16.F2.5).
+                cur.execute(
+                    _DELETE_PAIR_GRANTS_SQL,
+                    (user_a, user_b, user_b, user_a),
+                )
     except Exception:
         conn.close()
         global _conn
@@ -769,6 +838,47 @@ def _handle_delete_friend(event: dict, user_id: str, user_sex: str) -> dict:
         response_body["chat_room_update_pending"] = True
 
     return _json_response(200, response_body)
+
+
+def _handle_photo_access(
+    event: dict, target_user_id: str, user_id: str, user_sex: str, *, grant: bool
+) -> dict:
+    """
+    PUT / DELETE /v1/friends/{userId}/photo-access (story 16.F2.5).
+
+    PUT creates the caller's grant for that friend, DELETE removes it. Both are
+    idempotent. A target who is not a live friend answers 404. PUT while the
+    caller's avatar is active answers 409 avatar_active (the avatar replaces every
+    photo, so a grant would have no effect and the owner's settings forbid it).
+    """
+    user_a, user_b = _canonical_pair(user_id, target_user_id)
+
+    conn = _get_conn()
+    try:
+        with knotify_db.rls_context(conn, user_id, user_sex):
+            with conn.cursor() as cur:
+                cur.execute(_SELECT_OWN_AVATAR_ACTIVE_SQL, (user_id,))
+                own = cur.fetchone()
+                cur.execute(_SELECT_LIVE_FRIEND_SQL, (target_user_id, user_a, user_b))
+                is_friend = cur.fetchone() is not None
+                if own is None or not is_friend:
+                    status, body = 404, {"error": "not_friends"}
+                elif grant and own[0]:
+                    status, body = 409, {"error": "avatar_active"}
+                else:
+                    if grant:
+                        cur.execute(_INSERT_GRANT_SQL, (user_id, target_user_id))
+                    else:
+                        cur.execute(_DELETE_GRANT_SQL, (user_id, target_user_id))
+                    status = 200
+                    body = {"user_id": target_user_id, "photos_shared_by_me": grant}
+    except Exception:
+        conn.close()
+        global _conn
+        _conn = None
+        raise
+
+    return _json_response(status, body)
 
 
 def _handle_get_friend_requests(event: dict, user_id: str, user_sex: str) -> dict:
@@ -1186,6 +1296,10 @@ _PATH_FRIEND_REQUESTS = "/v1/friend-requests"
 _FRIENDS_DELETE_RE = re.compile(
     r"^/v1/friends/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
 )
+# Matches /v1/friends/{userId}/photo-access
+_FRIENDS_PHOTO_ACCESS_RE = re.compile(
+    r"^/v1/friends/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/photo-access$"
+)
 # Matches /v1/friend-requests/{id}/accept
 _REQUESTS_ACCEPT_RE = re.compile(
     r"^/v1/friend-requests/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/accept$"
@@ -1208,6 +1322,13 @@ def _dispatch(event: dict, user_id: str, user_sex: str) -> dict:
 
     if method == "GET" and path == _PATH_FRIENDS:
         return _handle_get_friends(event, user_id, user_sex)
+
+    if method in ("PUT", "DELETE"):
+        m = _FRIENDS_PHOTO_ACCESS_RE.match(path)
+        if m:
+            return _handle_photo_access(
+                event, m.group(1).lower(), user_id, user_sex, grant=(method == "PUT")
+            )
 
     if method == "DELETE":
         m = _FRIENDS_DELETE_RE.match(path)

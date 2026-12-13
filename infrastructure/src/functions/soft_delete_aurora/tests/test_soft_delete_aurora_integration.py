@@ -384,3 +384,61 @@ def test_it_9_5_3_second_invocation_on_already_deleted_user_is_noop(
         f"deleted_at changed on second invocation: "
         f"first={deleted_at_first}, second={row_after_second['deleted_at']}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Story 16.F2.1: deleting a user with an active avatar must not trip the
+# users_avatar_active_requires_avatar CHECK (migration 0026).
+# ---------------------------------------------------------------------------
+
+
+def test_it_16_f2_1_soft_delete_of_active_avatar_user_succeeds(
+    user_with_friendship,
+):
+    import psycopg2
+    import psycopg2.extras
+
+    import knotify_db
+    import soft_delete_aurora.handler as mod
+
+    psycopg2.extras.register_uuid()
+    user_id, _friend_id = user_with_friendship
+
+    conn = _master_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE users SET chosen_profile_avatar = 'male1', "
+                "avatar_active = true WHERE user_id = %s",
+                (user_id,),
+            )
+    finally:
+        conn.close()
+
+    _conn = knotify_db.get_connection(_app_conn_dict())
+    original_get_conn = mod._get_conn
+    mod._get_conn = lambda: _conn
+    try:
+        result = mod.handler({"user_id": user_id}, None)
+    finally:
+        mod._get_conn = original_get_conn
+        _conn.close()
+        mod._conn = None
+
+    assert result["rows_affected"] == 1
+
+    conn = _master_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT chosen_profile_avatar, avatar_active, deleted_at "
+                "FROM users WHERE user_id = %s",
+                (user_id,),
+            )
+            avatar, active, deleted_at = cur.fetchone()
+    finally:
+        conn.close()
+
+    assert avatar is None
+    assert active is False
+    assert deleted_at is not None

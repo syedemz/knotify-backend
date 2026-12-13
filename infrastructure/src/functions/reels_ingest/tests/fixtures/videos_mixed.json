@@ -1,0 +1,276 @@
+{
+  "kind": "youtube#videoListResponse",
+  "items": [
+    {
+      "kind": "youtube#video",
+      "id": "okShort0001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title okShort0001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {}
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "privVid0001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title privVid0001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {}
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "private",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "noEmbed0001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title noEmbed0001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {}
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": false,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "kidsVid0001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title kidsVid0001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {}
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": true
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "ageVid00001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title ageVid00001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {
+          "ytRating": "ytAgeRestricted"
+        }
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "blockIN0001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title blockIN0001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {},
+        "regionRestriction": {
+          "blocked": [
+            "IN",
+            "PK"
+          ]
+        }
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "allowUS0001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title allowUS0001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {},
+        "regionRestriction": {
+          "allowed": [
+            "US"
+          ]
+        }
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "allowIN0001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title allowIN0001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {},
+        "regionRestriction": {
+          "allowed": [
+            "IN",
+            "US"
+          ]
+        }
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "longVid0001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title longVid0001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT3M1S",
+        "contentRating": {}
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "exact1800001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title exact1800001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT3M",
+        "contentRating": {}
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "liveVid0001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title liveVid0001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "live"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {}
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "id": "unproc00001",
+      "snippet": {
+        "publishedAt": "2026-12-10T08:30:00Z",
+        "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "Title unproc00001",
+        "channelTitle": "Chan A",
+        "liveBroadcastContent": "none"
+      },
+      "contentDetails": {
+        "duration": "PT45S",
+        "contentRating": {}
+      },
+      "status": {
+        "uploadStatus": "uploaded",
+        "privacyStatus": "public",
+        "embeddable": true,
+        "madeForKids": false
+      }
+    }
+  ]
+}

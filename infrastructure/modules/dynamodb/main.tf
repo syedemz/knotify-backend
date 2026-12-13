@@ -420,3 +420,154 @@ resource "aws_dynamodb_table" "account_deletion_audit" {
     Project     = var.project_name
   }
 }
+
+# ---------------------------------------------------------------------------
+# NewsArticles table — story 16.F5.1
+#
+# PK: category (S) — "kashmir" | "international".
+# SK: sort_key (S) — "<published_at>#<hash of url>", published_at as
+#   "2026-12-13T10:15:00Z". A descending query on one category returns the
+#   newest articles first (GET /v1/news, story 16.F5.2).
+#
+# TTL: ttl (N) — epoch seconds, set by the news_ingest Lambda to the article's
+#   published time + 7 days. DynamoDB removes expired rows within about 48 h,
+#   so readers must still filter on published_at.
+#
+# billing_mode: PAY_PER_REQUEST — about 250 writes an hour and bursty reads.
+# No GSI, no stream: articles are written once and read by category.
+# ---------------------------------------------------------------------------
+
+resource "aws_dynamodb_table" "news_articles" {
+  name         = "NewsArticles"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "category"
+  range_key    = "sort_key"
+
+  attribute {
+    name = "category"
+    type = "S"
+  }
+
+  attribute {
+    name = "sort_key"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "ttl"
+    enabled        = true
+  }
+
+  server_side_encryption {
+    enabled = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.point_in_time_recovery_enabled
+  }
+
+  deletion_protection_enabled = var.deletion_protection_enabled
+
+  tags = {
+    Name        = "NewsArticles"
+    Environment = var.environment
+    Project     = var.project_name
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Reels table — story 16.F6.1
+#
+# PK: feed (S)      — "kashmir".
+# SK: sort_key (S)  — "<source>#<external_id>", for example "youtube#<video id>"
+#   or "instagram#<shortcode>" (16.F6.3). GET /v1/reels (16.F6.2) reads the
+#   whole feed (about 1,000 small items) and orders it in memory.
+#
+# TTL: ttl (N) — epoch seconds. YouTube items get stored_at + 14 days, well
+#   inside YouTube's 30-day storage limit for API data. Instagram items have no
+#   ttl. DynamoDB removes expired rows up to about 48 h late, so readers filter
+#   on ttl too.
+#
+# billing_mode: PAY_PER_REQUEST — a few hundred writes a day, bursty reads.
+# No GSI, no stream.
+# ---------------------------------------------------------------------------
+
+resource "aws_dynamodb_table" "reels" {
+  name         = "Reels"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "feed"
+  range_key    = "sort_key"
+
+  attribute {
+    name = "feed"
+    type = "S"
+  }
+
+  attribute {
+    name = "sort_key"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "ttl"
+    enabled        = true
+  }
+
+  server_side_encryption {
+    enabled = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.point_in_time_recovery_enabled
+  }
+
+  deletion_protection_enabled = var.deletion_protection_enabled
+
+  tags = {
+    Name        = "Reels"
+    Environment = var.environment
+    Project     = var.project_name
+  }
+}
+
+# ---------------------------------------------------------------------------
+# ReelChannels table — story 16.F6.1
+#
+# The YouTube channels the reels ingest reads, one row per channel. The ingest
+# reads the whole table (about a hundred rows) on every run, so adding or
+# removing a channel (scripts/manage_channels.py) needs no deploy.
+#
+# PK: channel_id (S) — "UC" + 22 characters.
+# Other attributes (handle, name, category, status, added_at, added_by,
+# last_ingested_at, last_error, ...) are schemaless; see channel_registry.py.
+#
+# No TTL: this is configuration, not cache. Point-in-time recovery follows the
+# environment flag so a mistaken delete can be undone.
+# ---------------------------------------------------------------------------
+
+resource "aws_dynamodb_table" "reel_channels" {
+  name         = "ReelChannels"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "channel_id"
+
+  attribute {
+    name = "channel_id"
+    type = "S"
+  }
+
+  server_side_encryption {
+    enabled = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.point_in_time_recovery_enabled
+  }
+
+  deletion_protection_enabled = var.deletion_protection_enabled
+
+  tags = {
+    Name        = "ReelChannels"
+    Environment = var.environment
+    Project     = var.project_name
+  }
+}

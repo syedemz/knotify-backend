@@ -161,11 +161,43 @@ def _make_stored_item(
     return item
 
 
-def _conn_returning(rows: list[tuple]) -> MagicMock:
-    """psycopg2-style connection mock whose cursor yields `rows` on fetchall."""
+_DISPLAY_PHOTO = {"kind": "photo", "photo_id": "p1", "blurred": True, "urls": {"thumb": "t", "card": "c"}}
+
+
+@pytest.fixture(autouse=True)
+def resolver_calls():
+    """Replace the visibility resolver; record how the handler called it.
+
+    The decision itself is covered by the resolver's own tests
+    (layers/observability/tests/test_photo_visibility.py); here only the call
+    contract is asserted: one batch, tier per actor.
+    """
+    from knotify_obs import photo_visibility
+
+    calls: list[dict] = []
+
+    def fake(cur, owner_ids, viewer_id, tier, **_kwargs):
+        calls.append({"owner_ids": list(owner_ids), "viewer_id": viewer_id, "tier": tier})
+        return {oid: {"display_photo": dict(_DISPLAY_PHOTO)} for oid in owner_ids}
+
+    with patch.object(photo_visibility, "resolve_display_photos", side_effect=fake):
+        yield calls
+
+
+def _conn_returning(rows: list[tuple], friend_ids: tuple = ()) -> MagicMock:
+    """psycopg2-style connection mock: the users query yields `rows`, the
+    friendships query yields `friend_ids`."""
     conn = MagicMock()
     cur = conn.cursor.return_value.__enter__.return_value
-    cur.fetchall.return_value = rows
+    last_sql: list[str] = [""]
+
+    def execute(sql, *args, **kwargs):
+        last_sql[0] = str(sql)
+
+    cur.execute.side_effect = execute
+    cur.fetchall.side_effect = lambda: (
+        [(fid,) for fid in friend_ids] if "friendships" in last_sql[0] else rows
+    )
     return conn
 
 
@@ -191,21 +223,22 @@ class TestGetNotificationsActorEnrichment:
 
     def test_given_stored_sender_then_actor_fields_come_from_users_table(self):
         mod = _import_handler()
-        conn = _conn_returning([("sender-1", "Emad Fresh", "https://cdn/p.jpg")])
+        conn = _conn_returning([("sender-1", "Emad Fresh")])
 
         response = _get_with(mod, [_make_stored_item()], conn)
 
         row = json.loads(response["body"])[0]
         assert row["actor_user_id"] == "sender-1"
         assert row["actor_first_name"] == "Emad Fresh"
-        assert row["actor_photo_url"] == "https://cdn/p.jpg"
+        assert row["actor_display_photo"] == _DISPLAY_PHOTO
+        assert "actor_photo_url" not in row
         assert row["room_id"] is None
         for legacy in ("notification_id", "type", "payload", "read_at", "created_at"):
             assert legacy in row
 
     def test_given_many_rows_then_actor_lookup_is_one_deduplicated_query(self):
         mod = _import_handler()
-        conn = _conn_returning([("sender-1", "A", None), ("sender-2", "B", None)])
+        conn = _conn_returning([("sender-1", "A"), ("sender-2", "B")])
         items = [
             _make_stored_item(notification_id="n1", sender_user_id="sender-1"),
             _make_stored_item(notification_id="n2", sender_user_id="sender-1"),
@@ -216,6 +249,7 @@ class TestGetNotificationsActorEnrichment:
 
         cur = conn.cursor.return_value.__enter__.return_value
         selects = [c for c in cur.execute.call_args_list if "FROM users" in str(c.args[0])]
+        assert not any("photo_url" in str(c.args[0]) for c in cur.execute.call_args_list)
         assert len(selects) == 1
         sql, params = selects[0].args
         assert "deleted_at IS NULL" in sql and "= ANY(%s::uuid[])" in sql
@@ -240,7 +274,7 @@ class TestGetNotificationsActorEnrichment:
 
         row = json.loads(response["body"])[0]
         assert row["actor_first_name"] == "Emad"
-        assert row["actor_photo_url"] is None
+        assert row["actor_display_photo"] == {"kind": "default"}
 
     def test_given_no_sender_attrs_then_falls_back_to_payload_fields(self):
         mod = _import_handler()
@@ -272,7 +306,7 @@ class TestGetNotificationsActorEnrichment:
         assert response["statusCode"] == 200
         row = json.loads(response["body"])[0]
         assert row["actor_first_name"] == "Emad"
-        assert row["actor_photo_url"] is None
+        assert row["actor_display_photo"] == {"kind": "default"}
 
     def test_given_connection_cannot_be_opened_then_rows_degrade(self):
         mod = _import_handler()
@@ -799,3 +833,55 @@ class TestJwtAndRouting:
             response = mod.handler(event, None)
 
         assert response["statusCode"] == 404
+
+
+class TestActorDisplayPhotoTier:
+    """Tier is chosen per actor, server side, in one batch (story 16.F2.7)."""
+
+    def test_given_friend_and_stranger_then_friend_tier_only_for_the_friend(self, resolver_calls):
+        from knotify_obs.photo_visibility import Tier
+
+        mod = _import_handler()
+        conn = _conn_returning(
+            [("sender-1", "A"), ("sender-2", "B")], friend_ids=("sender-1",)
+        )
+        items = [
+            _make_stored_item(notification_id="n1", sender_user_id="sender-1"),
+            _make_stored_item(notification_id="n2", sender_user_id="sender-2"),
+        ]
+
+        response = _get_with(mod, items, conn)
+
+        assert response["statusCode"] == 200
+        assert len(resolver_calls) == 1
+        call = resolver_calls[0]
+        assert call["viewer_id"] == _USER_ID
+        assert call["tier"] == {"sender-1": Tier.FRIEND, "sender-2": Tier.PUBLIC}
+        assert sorted(call["owner_ids"]) == ["sender-1", "sender-2"]
+
+    def test_given_friendship_lookup_then_one_batch_query_over_all_actors(self):
+        mod = _import_handler()
+        conn = _conn_returning([("sender-1", "A"), ("sender-2", "B")])
+        items = [
+            _make_stored_item(notification_id="n1", sender_user_id="sender-1"),
+            _make_stored_item(notification_id="n2", sender_user_id="sender-2"),
+            _make_stored_item(notification_id="n3", sender_user_id="sender-2"),
+        ]
+
+        _get_with(mod, items, conn)
+
+        cur = conn.cursor.return_value.__enter__.return_value
+        friend_queries = [c for c in cur.execute.call_args_list if "friendships" in str(c.args[0])]
+        assert len(friend_queries) == 1
+        assert sorted(friend_queries[0].args[1]["actors"]) == ["sender-1", "sender-2"]
+        assert friend_queries[0].args[1]["me"] == _USER_ID
+
+    def test_given_response_then_no_raw_photo_fields(self):
+        mod = _import_handler()
+        conn = _conn_returning([("sender-1", "A")])
+
+        response = _get_with(mod, [_make_stored_item()], conn)
+
+        body = response["body"]
+        for forbidden in ("photo_url", "ProfileImages", "MainProfilePic", "Selfie", "gallery"):
+            assert forbidden not in body

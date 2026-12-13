@@ -61,7 +61,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 import knotify_db
-from knotify_obs import chat_room_id, init_logger, require_profile_complete, with_edge_secret
+from knotify_obs import (
+    chat_room_id,
+    init_logger,
+    photo_visibility,
+    require_profile_complete,
+    with_edge_secret,
+)
 
 # ---------------------------------------------------------------------------
 # Module-level singletons (cold-start optimization)
@@ -113,6 +119,13 @@ WHERE (user_a = %s::uuid AND user_b = %s::uuid)
    OR (user_a = %s::uuid AND user_b = %s::uuid)
 """
 
+# Photo access grants between the pair, both directions (story 16.F2.5).
+_DELETE_PAIR_GRANTS_SQL = """
+DELETE FROM photo_access_grants
+WHERE (owner_id = %s::uuid AND viewer_id = %s::uuid)
+   OR (owner_id = %s::uuid AND viewer_id = %s::uuid)
+"""
+
 # Delete any pending friend_requests between the pair in either direction.
 # Columns per migration 0005: from_user_id / to_user_id (NOT requester_id/receiver_id).
 _DELETE_FRIEND_REQUESTS_SQL = """
@@ -137,7 +150,6 @@ SELECT
     b.created_at,
     u.first_name,
     u.last_name,
-    u.photo_url,
     u.sex,
     u.age,
     u.job_title
@@ -323,7 +335,10 @@ def _handle_get_blocks(event: dict, user_id: str, user_sex: str) -> dict:
 
     Shape:
         {"blocks": [{user_id, created_at, first_name, last_name,
-                     photo_url, sex, age, job_title}, ...]}
+                     display_photo, sex, age, job_title}, ...]}
+
+    display_photo is resolved at PUBLIC tier (story 16.F2.7); photo_url and raw
+    S3 keys are not returned.
     """
     conn = _get_conn()
     try:
@@ -332,13 +347,16 @@ def _handle_get_blocks(event: dict, user_id: str, user_sex: str) -> dict:
                 cur.execute(_SELECT_BLOCKS_SQL, (user_id,))
                 rows = cur.fetchall()
                 description = cur.description
+                blocks = [_row_to_dict(row, description) for row in rows]
+                photo_visibility.attach_display_photos(
+                    cur, blocks, user_id, photo_visibility.Tier.PUBLIC
+                )
     except Exception:
         conn.close()
         global _conn
         _conn = None
         raise
 
-    blocks = [_row_to_dict(row, description) for row in rows]
     return _json_response(200, {"blocks": blocks})
 
 
@@ -393,6 +411,10 @@ def _handle_post_blocks(event: dict, user_id: str, user_sex: str) -> dict:
                 cur.execute(_INSERT_BLOCK_SQL, (blocker_id, blocked_id))
                 cur.execute(
                     _DELETE_FRIENDSHIP_SQL,
+                    (blocker_id, blocked_id, blocked_id, blocker_id),
+                )
+                cur.execute(
+                    _DELETE_PAIR_GRANTS_SQL,
                     (blocker_id, blocked_id, blocked_id, blocker_id),
                 )
                 cur.execute(

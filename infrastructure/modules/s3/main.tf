@@ -93,21 +93,43 @@ resource "aws_s3_bucket_lifecycle_configuration" "male" {
     }
   }
 
-  # intelligent-tiering: transition user-hash-prefixed objects to STANDARD_IA
-  # after 30 days.  Profile photos are written once and read infrequently
-  # (only when another user views the profile); STANDARD_IA halves storage
-  # cost for objects older than 30 days with no retrieval-latency penalty.
+  # expire-incoming: raw uploads land under Incoming/ and are deleted by the
+  # photo processor once variants exist. Anything left behind (failed or
+  # abandoned uploads) expires after 1 day. Incoming/ is a top-level prefix
+  # because S3 lifecycle filters match only the start of a key, never a middle
+  # path segment such as <hash>/Incoming/.
   rule {
-    id     = "intelligent-tiering"
+    id     = "expire-incoming"
+    status = "Enabled"
+
+    filter {
+      prefix = "Incoming/"
+    }
+
+    expiration {
+      days = 1
+    }
+  }
+
+  # expire-noncurrent: versioning keeps the old version after a delete or an
+  # overwrite, so "removed from S3" is only true once the noncurrent version is
+  # gone. Expired delete markers are cleaned up for the same reason.
+  # No STANDARD_IA transition: the files are small and read often, and IA
+  # charges per-request retrieval plus a 128 KB minimum billable size.
+  rule {
+    id     = "expire-noncurrent"
     status = "Enabled"
 
     filter {
       prefix = ""
     }
 
-    transition {
-      days          = 30
-      storage_class = "STANDARD_IA"
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+
+    expiration {
+      expired_object_delete_marker = true
     }
   }
 }
@@ -169,17 +191,35 @@ resource "aws_s3_bucket_lifecycle_configuration" "female" {
     }
   }
 
+  # Same rules as the male bucket (see expire-incoming / expire-noncurrent above).
   rule {
-    id     = "intelligent-tiering"
+    id     = "expire-incoming"
+    status = "Enabled"
+
+    filter {
+      prefix = "Incoming/"
+    }
+
+    expiration {
+      days = 1
+    }
+  }
+
+  # See the male bucket for why each rule exists.
+  rule {
+    id     = "expire-noncurrent"
     status = "Enabled"
 
     filter {
       prefix = ""
     }
 
-    transition {
-      days          = 30
-      storage_class = "STANDARD_IA"
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+
+    expiration {
+      expired_object_delete_marker = true
     }
   }
 }
@@ -227,19 +267,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "female" {
 # reach the photo buckets via the endpoint without going through NAT/IGW.
 # ===========================================================================
 
-resource "aws_vpc_endpoint" "s3" {
-  count = var.vpc_id != null && var.vpc_id != "" ? 1 : 0
-
-  vpc_id            = var.vpc_id
-  service_name      = "com.amazonaws.${data.aws_region.current.region}.s3"
-  vpc_endpoint_type = "Gateway"
-
-  # Policy restricts to both photo bucket ARNs plus any object inside them.
-  # The wildcard on each ARN covers all S3 API actions on the bucket itself
-  # (e.g., ListBucket) and on its objects (e.g., GetObject, PutObject).
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
+locals {
+  endpoint_policy_statements = concat(
+    [
       {
         Sid       = "AllowKnotifyPhotoBuckets"
         Effect    = "Allow"
@@ -262,7 +292,47 @@ resource "aws_vpc_endpoint" "s3" {
           "arn:aws:s3:::knotify-${var.environment}-tfstate/*",
         ]
       },
-    ]
+    ],
+    # Story 16.F7.1: VPC-attached Lambdas (the uploads Lambda that handles ID
+    # documents, and any deletion step placed in the VPC) must reach the
+    # identity-document bucket through this endpoint, otherwise a private subnet
+    # without NAT cannot. Only the actions those Lambdas use are allowed here; the
+    # bucket policy and each role still decide who may do what.
+    [
+      for bucket_arn in compact([var.identity_documents_bucket_arn]) : {
+        Sid       = "AllowKnotifyIdentityDocumentsBucket"
+        Effect    = "Allow"
+        Principal = "*"
+        Action = [
+          "s3:ListBucket",
+          "s3:ListBucketVersions",
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:DeleteObject",
+          "s3:DeleteObjectVersion",
+        ]
+        Resource = [
+          bucket_arn,
+          "${bucket_arn}/*",
+        ]
+      }
+    ],
+  )
+}
+
+resource "aws_vpc_endpoint" "s3" {
+  count = var.vpc_id != null && var.vpc_id != "" ? 1 : 0
+
+  vpc_id            = var.vpc_id
+  service_name      = "com.amazonaws.${data.aws_region.current.region}.s3"
+  vpc_endpoint_type = "Gateway"
+
+  # Policy restricts to both photo bucket ARNs plus any object inside them.
+  # The wildcard on each ARN covers all S3 API actions on the bucket itself
+  # (e.g., ListBucket) and on its objects (e.g., GetObject, PutObject).
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.endpoint_policy_statements
   })
 
   tags = {

@@ -21,6 +21,10 @@ _layer_paths = [
     os.path.join(_src_root, "layers", "observability"),
 ]
 
+# The function's own helper modules (legacy_photo_import) sit next to handler.py.
+# They are flat siblings in the Lambda zip, so tests need the same layout.
+_layer_paths.append(os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")))
+
 for _p in _layer_paths:
     if _p not in sys.path:
         sys.path.insert(0, _p)

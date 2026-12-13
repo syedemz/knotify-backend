@@ -1,0 +1,16 @@
+{
+  "kind": "youtube#channelListResponse",
+  "items": [
+    {
+      "id": "UCDkOJYIogu_Kqc3qVFt9UTA",
+      "snippet": {
+        "title": "The Umar",
+        "customUrl": "@the.umar."
+      },
+      "statistics": {
+        "subscriberCount": "12345",
+        "hiddenSubscriberCount": false
+      }
+    }
+  ]
+}

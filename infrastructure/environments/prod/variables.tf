@@ -154,3 +154,33 @@ variable "supabase_username" {
   type        = string
   default     = ""
 }
+
+variable "require_identity_document" {
+  description = "Story 16.F3.2. When true, POST /v1/profile/selfie answers 409 document_required until the user has an uploaded identity document. Keep false until frontend 18.F3.1 is released so older app builds are not stranded."
+  type        = bool
+  default     = false
+}
+
+variable "news_refresh_rate" {
+  description = "Story 16.F5.1. How often the news feeds are read, as an EventBridge rate: '1 hour' (default), '6 hours', '30 minutes'. Singular unit for 1, plural otherwise."
+  type        = string
+  default     = "1 hour"
+}
+
+variable "reels_ingest_rate" {
+  description = "Story 16.F6.1. How often the active YouTube channels are read, as an EventBridge rate: '3 hours' (default), '6 hours', '1 hour'. Singular unit for 1, plural otherwise. About 800 quota units a day for 100 channels at 3 hours."
+  type        = string
+  default     = "3 hours"
+}
+
+variable "youtube_api_key_secret_name" {
+  description = "Story 16.F6.1. Secrets Manager name of the YouTube Data API key. The owner creates the secret (plain key string, or JSON with an api_key field); Terraform only grants the reels_ingest role read access to it and passes its name to the function."
+  type        = string
+  default     = "knotify/prod/youtube-api-key"
+}
+
+variable "reels_enabled_sources" {
+  description = "Story 16.F6.2. Sources GET /v1/reels serves: youtube, instagram (at least one). Remove one and apply to switch it off for every app version, no release needed."
+  type        = list(string)
+  default     = ["youtube", "instagram"]
+}

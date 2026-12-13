@@ -1,0 +1,12 @@
+{
+  "kind": "youtube#playlistItemListResponse",
+  "items": [
+    {
+      "kind": "youtube#playlistItem",
+      "contentDetails": {
+        "videoId": "newShortB001",
+        "videoPublishedAt": "2026-12-10T08:30:00Z"
+      }
+    }
+  ]
+}

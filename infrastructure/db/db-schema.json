@@ -1,6 +1,6 @@
 {
-  "_comment": "Type guard for the knotify Postgres schema. Updated after each migration that touches column shapes. Consumers import this to validate runtime query results against the declared column set. Generated from migrations 0000-0024.",
-  "version": "0024",
+  "_comment": "Type guard for the knotify Postgres schema. Updated after each migration that touches column shapes. Consumers import this to validate runtime query results against the declared column set. Generated from migrations 0000-0029.",
+  "version": "0029",
   "tables": {
     "users": {
       "columns": {
@@ -57,6 +57,9 @@
         "inbound_profession_filter_values":  { "type": "text[]",      "nullable": false, "default": "{}",   "added_in": "0023" },
         "selfie_key":                        { "type": "text",        "nullable": true,                     "added_in": "0024" },
         "profile_image_keys":               { "type": "text[]",      "nullable": false, "default": "{}",   "added_in": "0024" },
+        "public_photos_visible":             { "type": "boolean",     "nullable": false, "default": false,  "added_in": "0026" },
+        "friends_photos_visible":            { "type": "boolean",     "nullable": false, "default": false,  "added_in": "0026" },
+        "avatar_active":                     { "type": "boolean",     "nullable": false, "default": false,  "added_in": "0026" },
         "created_at":                        { "type": "timestamptz", "nullable": false },
         "updated_at":                        { "type": "timestamptz", "nullable": false },
         "deleted_at":                        { "type": "timestamptz", "nullable": true  }
@@ -68,6 +71,64 @@
         "idx_users_vector":                  { "type": "hnsw",  "columns": ["preference_vector"], "opclass": "vector_cosine_ops" },
         "idx_users_deck_filter_prefs_gin":   { "type": "gin",   "columns": ["deck_filter_preferences"], "added_in": "0023" },
         "idx_users_inbound_profession_enabled": { "type": "btree", "columns": ["inbound_profession_filter_enabled"], "added_in": "0023" }
+      },
+      "checks": {
+        "users_avatar_active_requires_avatar": { "expression": "NOT avatar_active OR (chosen_profile_avatar IS NOT NULL AND NOT public_photos_visible AND NOT friends_photos_visible)", "added_in": "0026" }
+      }
+    },
+    "user_photos": {
+      "added_in": "0026",
+      "columns": {
+        "photo_id":   { "type": "uuid",        "nullable": false, "primary_key": true },
+        "user_id":    { "type": "uuid",        "nullable": false, "references": "users.user_id", "on_delete": "cascade" },
+        "status":     { "type": "text",        "nullable": false, "default": "pending", "allowed": ["pending", "processing", "ready", "failed"] },
+        "is_main":    { "type": "boolean",     "nullable": false, "default": false },
+        "created_at": { "type": "timestamptz", "nullable": false },
+        "processing_started_at": { "type": "timestamptz", "nullable": true, "added_in": "0027" },
+        "error":      { "type": "text",        "nullable": true, "added_in": "0027" },
+        "legacy_key": { "type": "text",        "nullable": true, "added_in": "0028" }
+      },
+      "indexes": {
+        "idx_user_photos_one_main_per_user": { "type": "btree", "columns": ["user_id"], "unique": true, "partial": "is_main" },
+        "idx_user_photos_user_id":           { "type": "btree", "columns": ["user_id"] },
+        "idx_user_photos_legacy_key":        { "type": "btree", "columns": ["user_id", "legacy_key"], "unique": true, "partial": "legacy_key IS NOT NULL", "added_in": "0028" }
+      },
+      "checks": {
+        "user_photos_main_must_be_ready": { "expression": "NOT is_main OR status = 'ready'" },
+        "user_photos_error_only_when_failed": { "expression": "error IS NULL OR status = 'failed'", "added_in": "0027" }
+      }
+    },
+    "photo_access_grants": {
+      "added_in": "0026",
+      "columns": {
+        "owner_id":   { "type": "uuid",        "nullable": false, "primary_key": true, "references": "users.user_id", "on_delete": "cascade" },
+        "viewer_id":  { "type": "uuid",        "nullable": false, "primary_key": true, "references": "users.user_id", "on_delete": "cascade" },
+        "created_at": { "type": "timestamptz", "nullable": false }
+      },
+      "indexes": {
+        "idx_photo_access_grants_viewer_id": { "type": "btree", "columns": ["viewer_id"] }
+      },
+      "checks": {
+        "photo_access_grants_owner_ne_viewer": { "expression": "owner_id <> viewer_id" }
+      }
+    },
+    "identity_documents": {
+      "added_in": "0029",
+      "columns": {
+        "document_id":  { "type": "uuid",        "nullable": false, "primary_key": true },
+        "user_id":      { "type": "uuid",        "nullable": false, "references": "users.user_id", "on_delete": "cascade" },
+        "s3_key":       { "type": "text",        "nullable": false },
+        "content_type": { "type": "text",        "nullable": false, "allowed": ["application/pdf", "image/jpeg"] },
+        "size_bytes":   { "type": "bigint",      "nullable": false },
+        "status":       { "type": "text",        "nullable": false, "default": "pending", "allowed": ["pending", "uploaded"] },
+        "uploaded_at":  { "type": "timestamptz", "nullable": true }
+      },
+      "indexes": {
+        "idx_identity_documents_user_id": { "type": "btree", "columns": ["user_id"] }
+      },
+      "checks": {
+        "identity_documents_size_positive": { "expression": "size_bytes > 0" },
+        "identity_documents_uploaded_at_when_uploaded": { "expression": "(status = 'uploaded') = (uploaded_at IS NOT NULL)" }
       }
     }
   }

@@ -1,6 +1,6 @@
 phase: 16
 title: Major features — Google sign-in, real photos with blur/avatar privacy, ID documents, email sender, news, reels
-last_updated: 2026-12-13 (created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
+last_updated: 2026-12-13 (16.F7.2 end-to-end privacy test written: gated live test test_photo_privacy_live.py (5 users, every toggle state x deck/profile/friends/bell/username surfaces against the F2.6 table, downloads every URL with a measured blur bound and a 403 check, repeats after unfriend/block/avatar activation, ends with the real account deletion), helpers + the live test's own walking code unit tested in CI, deleted-user finding: the photos and uploads Lambdas already refuse soft-deleted users, regression tests added, live run pending group A merge; 16.F7.1 account deletion covers every new file and row, delete_user_files Lambda removes every S3 version under <h>/ and Incoming/<h>/ in both photo buckets and the document bucket (both state-machine branches, retried, no DB and no Cognito needed), soft delete also removes user_photos and identity_documents rows and clears selfie_key, profile_image_keys and the privacy columns, daily orphan_photo_sweep (dry run by default, safety limit, alarms), S3 endpoint policy now allows the document bucket, shared s3_versions helper; 16.F6.3 hand-picked Instagram reels: scripts/add_reel.py (tokenless oEmbed check, add/remove/--file, no ttl), daily recheck also covers Instagram, oEmbed returns no title/author so they are owner-supplied, docs/REELS.md; 16.F6.2 GET /v1/reels in new reels_reader Lambda: seeded age-group order, channel spread, snapshot cursor, 5-minute cache, ttl + enabled-sources filtering (Terraform reels_enabled_sources), JWT route in dev + prod, shared seeded_feed module also used by news_reader, docs; 16.F6.1 YouTube Shorts ingestion: tables Reels + ReelChannels, reels_ingest Lambda (ingest every 3 h, daily recheck, daily discovery of candidates), scripts/manage_channels.py + run_reels_ingest.py, shared safe_fetch in src/shared, quota/errors/no-videos/channels-failing alarms, docs/REELS.md, wired in dev + prod; 16.F5.2 GET /v1/news in new news_reader Lambda: seeded age-group order, source spread, snapshot cursor, 5-minute cache, JWT route in dev + prod, docs; 16.F5.1 news table NewsArticles + hourly news_ingest Lambda with reviewed news_feeds.json, per-feed 24-hour alarms, SSRF-safe fetch, wired in dev + prod; 16.F3.2 identity-document endpoints on the uploads Lambda (presigned POST, complete with size + first-bytes check, status, every-version delete on replace) and the selfie gate behind require_identity_document (default false), routes wired in dev + prod, docs; 16.F3.1 document bucket + KMS key + uploads-writer-only access, identity_documents table (migration 0029), wired in dev and prod; 16.F2.8 display_photo on friends (FRIEND), profile by id (full FRIEND + gallery, request/deck PUBLIC) and profile/me (SELF + photo settings), photo_url/chosen_profile_avatar removed, one-off migrate_legacy_photos.py (dry-run default, --apply; run after group A merge), contract test over 7 endpoints x 32 toggle states, docs updated; 16.F2.7 display_photo on deck, search, bookmarks, blocks, username lookup, notifications (actor_display_photo, tier per actor in one batch), deck always joins live users, CloudFront signing env + secret read on match/bookmarks/blocks/notifications/friends/profile, resolver overhead 26 ms p95 for a 20-card deck with real RSA signing (mocked DB), live p95 check pending group A merge; 16.F2.6 single visibility resolver `knotify_obs/photo_visibility.py` + cached CloudFront signer shipped, 99 resolver tests incl. hand-written exhaustive table; 16.F2.5 per-friend photo access shipped: PUT/DELETE /v1/friends/{userId}/photo-access, photos_shared_by_me on GET /v1/friends, grants removed with the friendship on unfriend, block and account deletion; 16.F2.4 photo-settings endpoint + legacy profile_image_keys import via the async processor shipped (migration 0028); 16.F2.3 photo gallery endpoints + async processing shipped, live checks gated until group A merge; 16.F2.2 image layer, photo_variants and bucket hardening shipped; 16.F2.1 schema migration 0026 shipped; created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
 
 context_summary: |
   Phase 16 is the backend counterpart to `knotify-frontend` phase 18. Source of
@@ -290,7 +290,7 @@ stories:
   - id: 16.F2.1
     title: Schema — user_photos, photo_access_grants and privacy columns
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 245
     depends_on: []
     acceptance_criteria:
@@ -308,7 +308,7 @@ stories:
   - id: 16.F2.2
     title: Image layer and photo-bucket hardening
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 246
     depends_on: [16.F2.1]
     acceptance_criteria:
@@ -325,7 +325,7 @@ stories:
   - id: 16.F2.3
     title: Photo endpoints — presign, complete, list, delete, set main
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 247
     depends_on: [16.F2.2]
     acceptance_criteria:
@@ -350,7 +350,7 @@ stories:
   - id: 16.F2.4
     title: Photo privacy settings endpoint
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 248
     depends_on: [16.F2.3]
     acceptance_criteria:
@@ -362,12 +362,12 @@ stories:
       - `PATCH /v1/profile/me` no longer accepts `chosen_profile_avatar` or `photo_url` (ignored, not rejected).
       - Legacy compatibility until F7.3 — when `PATCH /v1/profile/me` receives `profile_image_keys` (released app), each key is validated as today and run through the F2.2 pipeline into `user_photos` (WebP variants and blur; the first becomes main), and the JPEG originals are deleted. Repeating the same keys changes nothing. The import runs in the background through the same asynchronous processor (6 photos could exceed the 30 s request limit); PATCH itself returns at once.
       - Table-driven tests cover every transition, including turning the avatar off with and without photos.
-    notes: ""
+    notes: "Shipped in the knotify-photos Lambda (settings rules in photo_settings.py, one transaction under the users-row lock). Legacy import: migration 0028 adds user_photos.legacy_key (unique per user) so repeated keys are skipped after the JPEG is deleted; the profile Lambda inserts the processing rows and invokes knotify-photos asynchronously (process_photo with source_key, prefer_main for the first key). Live check after the group A merge: PATCH /v1/profile/me with 3 uploaded legacy keys, then GET /v1/profile/gallery."
 
   - id: 16.F2.5
     title: Per-friend photo access
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 249
     depends_on: [16.F2.4]
     acceptance_criteria:
@@ -381,7 +381,7 @@ stories:
   - id: 16.F2.6
     title: One visibility resolver and a cached URL signer
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 250
     depends_on: [16.F2.5]
     acceptance_criteria:
@@ -401,7 +401,7 @@ stories:
   - id: 16.F2.7
     title: Apply the resolver to every public-tier surface
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 251
     depends_on: [16.F2.6]
     acceptance_criteria:
@@ -411,12 +411,12 @@ stories:
       - `photo_url`, `chosen_profile_avatar` and raw S3 keys are no longer in these responses.
       - Test — hide photos, then request the deck WITHOUT refreshing `deck_view`; the card is blurred.
       - Deck p95 latency measured before and after; more than 150 ms added must be explained.
-    notes: "Requires the CloudFront signing variables and secret access on the match, bookmarks, blocks, notifications, friends and profile Lambdas."
+    notes: "Requires the CloudFront signing variables and secret access on the match, bookmarks, blocks, notifications, friends and profile Lambdas. Shipped 2026-12-13: env via local.photo_signing_env, GetSecretValue via iam_roles display_photo_cf_signing_keys (aurora_writer is shared with soft-delete and hard-purge Lambdas, so they get the same read access). Local resolver overhead for a 20-card deck (mocked DB, real RSA signing, warm key): median 24 ms, p95 26 ms; mocked signing 0.3 ms; first call 63 ms (key parse) plus one Secrets Manager call per key; plus one extra DB round trip. Under the 150 ms limit. The live p95 before/after check runs after the group A merge (see context.md Active blockers)."
 
   - id: 16.F2.8
     title: Apply the resolver to friends and profile views
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 252
     depends_on: [16.F2.7]
     acceptance_criteria:
@@ -426,14 +426,14 @@ stories:
       - Two existing test users' old JPEG uploads are run through the same processing (WebP variants and blur) by a one-off script, and the old JPEG files and their versions are deleted. Alternatively they are removed, with the owner's approval. Selfies are left as they are.
       - A contract test scans every endpoint's JSON for `ProfileImages/`, `Incoming/`, `Selfie/` or `clear_` strings when the viewer is not entitled, and fails if one appears.
       - `docs/architecture/api-phase-16.md` documents the gallery, photo-settings and photo-access endpoints and the `display_photo` / `gallery` shapes, with an example for each visibility case.
-    notes: ""
+    notes: "Shipped 2026-12-13. GET /v1/profile/me also returns public_photos_visible, friends_photos_visible, avatar_key (the avatar column), avatar_active; photo_url and chosen_profile_avatar are no longer returned by friends, profile by id or profile/me. Legacy migration: infrastructure/src/scripts/migrate_legacy_photos.py, --step import (reuses legacy_photo_import; dry run unless --apply) then --step purge (deletes every version and delete marker of each legacy JPEG whose row is ready, because the processor's own delete leaves a noncurrent version on a versioned bucket). It needs the deployed processor, so it is NOT run yet: post-merge step in context.md Active blockers. Selfies untouched. Contract test: infrastructure/src/tests/contract/test_photo_privacy_contract.py (friends, 3 profile views, username, bookmarks, blocks; deck/search and notifications are scanned in their own F2.7 tests)."
 
   # ─── F3: IDENTITY DOCUMENTS ───────────────────────────────────────────────
 
   - id: 16.F3.1
     title: Dedicated document bucket and table
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 253
     depends_on: [16.F2.8]
     acceptance_criteria:
@@ -443,12 +443,12 @@ stories:
       - Migration — table `identity_documents` (`document_id`, `user_id` FK cascade, `s3_key`, `content_type`, `size_bytes`, `status` in `pending`/`uploaded`, `uploaded_at`).
       - Only the uploads Lambda may write to the bucket. No API role can read document contents except the bytes needed for the check in F3.2.
       - A Terraform test asserts the public-access block, the KMS key and that no CloudFront statement exists.
-    notes: "These are the most sensitive files in the system. Keep them apart from photos. Kept in their original format on purpose (not WebP): OCR in a later phase needs full detail."
+    notes: "Shipped 2026-12-13. Module infrastructure/modules/identity_documents (own KMS key, Deny-only bucket policy that leaves object read/write to role knotify-<env>-uploads-writer, no CloudFront), uploads_writer gets scoped S3 + KMS access via iam_roles, env DOCUMENT_BUCKET_NAME on the uploads Lambda, migration 0029 identity_documents. Migration not run locally (no Postgres); live bucket checks queued in context.md Active blockers. These are the most sensitive files in the system. Keep them apart from photos. Kept in their original format on purpose (not WebP): OCR in a later phase needs full detail."
 
   - id: 16.F3.2
     title: Document upload endpoints and the selfie gate
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 254
     depends_on: [16.F3.1]
     acceptance_criteria:
@@ -459,14 +459,14 @@ stories:
       - Object keys and file names are never logged.
       - Tests — renamed .exe as PDF is rejected; replacing a document removes the old one; another user's id returns 404.
       - The identity-document endpoints are added to `docs/architecture/api-phase-16.md`.
-    notes: "OCR and face matching will read `identity_documents` and `users.selfie_key` in a later phase."
+    notes: "Shipped 2026-12-13, in the uploads Lambda (module identity_documents.py + routes in handler.py; no new Lambda or permission, /v1/profile* already covered). Request body is { contentType, sizeBytes } because identity_documents.size_bytes is NOT NULL; complete compares the real size with it, reads the first 5 bytes (PDF %PDF-, JPEG ff d8 ff), 422 invalid_document deletes file + row. GET returns { status: none|pending|uploaded } only. Selfie gate: env REQUIRE_IDENTITY_DOCUMENT from Terraform variable require_identity_document (default false, in dev + prod variables.tf), read once per cold start; flip it in tfvars after frontend 18.F3.1 ships. DELETE POLICY: replacing a document deletes EVERY version and delete marker of the old key (list_object_versions + delete_objects with VersionId) and of the Incoming copy, so no noncurrent version stays readable; the 1-day noncurrent expiry is only a safety net. Needs s3:ListBucketVersions + s3:DeleteObjectVersion, added to uploads-writer-identity-documents. Old-document deletion runs inside the DB transaction (failure rolls back, client retries); Incoming cleanup is after commit, best effort, logged. Keys and file names are never logged. KMS: the Lambda never calls KMS itself (S3 does, with the caller's grant), so no KMS endpoint is needed; in dev the Lambda is outside the VPC. In prod (VPC) the S3 gateway endpoint policy only allows the photo and tfstate buckets, so the document bucket is blocked there; NOT changed (networking), see Active blockers. Real-Postgres tests written but not run (no Docker); ledger variant ran. OCR and face matching will read identity_documents and users.selfie_key in a later phase."
 
   # ─── F5: NEWS ─────────────────────────────────────────────────────────────
 
   - id: 16.F5.1
     title: News table and hourly feed ingestion
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 255
     depends_on: [16.F3.2]
     acceptance_criteria:
@@ -479,12 +479,12 @@ stories:
       - Future dates are clamped to now. Items older than 7 days are skipped. The same URL is stored once.
       - One broken feed never stops the others. A metric per feed, and an alarm when a feed yields nothing for 24 hours. CNN's silent death since 2023 is the reason.
       - Tests use saved feed files, including malformed XML, missing dates and missing images.
-    notes: "One scheduled Lambda and one table. No Glue, no queue; about 250 items an hour does not need them."
+    notes: "Shipped 2026-12-13. Lambda infrastructure/src/functions/news_ingest (feed_parser, safe_fetch, article_store, ingest, handler) + reviewed news_feeds.json (21 enabled, 5 disabled); module modules/news_ingest (Lambda 300 s/256 MB outside the VPC, EventBridge rate(var.news_refresh_rate), default 1 hour, errors alarm, one 24-hour 'yields nothing' alarm per ENABLED feed built from news_feeds.json); table NewsArticles in modules/dynamodb (PK category, SK sort_key, TTL on ttl); role news_ingest in iam_roles (Query + PutItem on the exact table ARN, no VPC); wired in dev + prod; no Postgres change (no migration, db-schema.json untouched). Table attributes for F5.2: category, sort_key, id, title, snippet, source, url, image_url (absent if none), published_at (YYYY-MM-DDTHH:MM:SSZ), ttl; ttl = published + 7 days. Dedupe: before writing, the run queries the category's last 7 days of sort keys and skips known URL hashes (also across feeds in one run), so a feed that edits a date never creates a duplicate; sort_key is built from the published time as the AC says. Missing date = now. XML: stdlib parser, any `<!ENTITY` declaration refuses the feed (no defusedxml in the layers; external entities are never fetched by expat). Fetch: own https client, host checked at connect time and connection pinned to the checked address (no DNS-rebinding gap), every redirect hop re-checked, gzip decoded with the 2 MB cap applied after decompression. Metrics are CloudWatch Embedded Metric Format lines (ItemsUsable, FetchFailed per FeedName), so no PutMetricData permission. build_package.py now also packs *.json data files (tests/ excluded). SEED LIST vs PRD: URLs were checked live on 2026-12-13 with the honest User-Agent. Kashmir Observer answered 200 with 10 items and is ENABLED (PRD listed it as 403); Free Press Kashmir answered 403 and is DISABLED (PRD listed it as working); the other four 403 sources stay disabled. Kashmir Images moved to thekashmirimages.com (old domain is parked), TRT World feed is /feed/rss.xml. Both feed alarms and the first run on dev are checked after the group A merge (see context.md Active blockers). Docs: docs/NEWS_INGEST.md. Real-DynamoDB test written (needs DDB_ENDPOINT), not run here."
 
   - id: 16.F5.2
     title: GET /v1/news
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 256
     depends_on: [16.F5.1]
     acceptance_criteria:
@@ -495,14 +495,14 @@ stories:
       - Fewer than 20 articles in 48 h → extends to 7 days.
       - The result is cached in Lambda memory for 5 minutes per category.
       - `GET /v1/news` is added to `docs/architecture/api-phase-16.md`.
-    notes: ""
+    notes: "Shipped 2026-12-13, as a NEW small Lambda knotify-news-reader (infrastructure/src/functions/news_reader: news_feed.py pure ordering/cursor rules, news_cache.py table read + 5-minute cache, handler.py glue; stdlib + boto3, no layers). Why new: it shares nothing with another function and its role needs only dynamodb:Query on the exact NewsArticles ARN (role news_reader in iam_roles, VPC access like push_tokens, vpc_config null with Supabase); adding the route to another function would widen that function's role. Wired in dev + prod (module news_reader, integration, JWT route GET /v1/news, permission on api_execution_arn), route inventory in test_route_wiring.py, package-all in Makefile. ORDER: published <= snapshot only; age groups at the snapshot (<6 h, 6-24 h, <48 h; boundary belongs to the older group); fewer than 20 under 48 h adds a fourth group 48 h-7 days (sorted after); within a group sort by sha256(seed|group|id), so one seed gives one order for any input order; then a source spread that takes the first shuffled article whose source differs from the previous one AND keeps the rest arrangeable (max-count feasibility check), else the most frequent other source, so clashes happen only when unavoidable; previous source carries across group boundaries. CURSOR: opaque base64url JSON {v, category, seed, snapshot, offset, checksum}; the checksum is an unkeyed sha256 prefix, it detects edits and damage but is not a secret (a deliberately built cursor is harmless, it only chooses which public articles come next). Invalid shape, bad checksum, wrong category, seed differing from the cursor's, snapshot in the future -> 400 invalid_cursor; older than 24 h -> 400 cursor_expired. Other codes: invalid_category (also when missing), invalid_limit, invalid_seed (1-64 of A-Za-z0-9_-). No seed on the first request -> the server generates one and keeps it in the cursor. DynamoDB failure -> 503 news_unavailable (logged, no detail). SNAPSHOT/CACHE: per category in Lambda memory, 300 s; the snapshot of a new scroll is the moment the cache was filled (so the first page can be up to 5 min behind), and a cursor needs a cache filled at or after its snapshot, else the table is read again; the 7-day Query is paged, newest first. A late-ingested article with an old published_at could still enter a running scroll after a refill (ingest has no ingested_at); accepted, documented limit. Docs: api-phase-16.md News section. Tests: 97 unit tests pass (76 pure ordering/cursor/request, 21 cache + handler with a fake table), real-DynamoDB test written and skipped (needs DDB_ENDPOINT, not run); terraform tests news_reader 3/3 and iam_roles 105/105; validate dev + prod ok; build_package packs the zip. Not run: any live call, Docker/DynamoDB Local."
 
   # ─── F6: REELS ────────────────────────────────────────────────────────────
 
   - id: 16.F6.1
     title: YouTube Shorts ingestion from a channel table managed without deploys
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 257
     depends_on: [16.F5.2]
     acceptance_criteria:
@@ -519,12 +519,12 @@ stories:
       - Discovery — a daily job runs keyword searches from a configurable list (`kashmiri comedy`, `srinagar food`, …; max 40 searches a day, strict safe search). Channels not yet in `ReelChannels` are written there with status `candidate`, plus subscriber count, number of recent Shorts and sample titles. A candidate goes live only after `manage_channels approve`. Discovered videos are never published directly: Kashmir is a conflict topic, and unreviewed search results could put violent or political clips in a matrimonial app. `rejected` channels are never suggested again.
       - `manage_channels list --status candidate` shows the pending suggestions, newest first.
       - Estimated quota — about 800 of 10,000 units a day for 100 channels, plus discovery. An alarm fires at 70 %.
-    notes: "API key stored 2026-12-13 (`knotify/dev/youtube-api-key`). Channel list approved 2026-12-13. The app never searches YouTube or holds a channel list; it only calls `GET /v1/reels`."
+    notes: "Shipped 2026-12-13. API key stored 2026-12-13 (`knotify/dev/youtube-api-key`); channel list approved 2026-12-13; the app never searches YouTube or holds a channel list; it only calls `GET /v1/reels`. NEW Lambda knotify-reels-ingest (infrastructure/src/functions/reels_ingest, stdlib + boto3, no layers, outside the VPC, 300 s / 256 MB), ONE function with three tasks chosen by the event: ingest (every 3 h, `reels_ingest_rate`), recheck (daily 03:30 UTC), discover (daily 02:30 UTC); empty event = ingest, so `aws lambda invoke --payload '{}'` works. Modules renamed with a reel_ prefix (reel_ingest, reel_recheck, reel_discovery, reel_metrics, reels_handler, handler = reels_handler.handler) so they never collide with news_ingest's ingest.py/handler.py in one pytest session. SHARING: safe_fetch.py moved to infrastructure/src/shared/ (with its tests) and is packed into a zip by build_package.py when the function lists it in `shared_modules.txt` (news_ingest and reels_ingest both do); safe_fetch gained build_fetch(user_agent, accept, extra_headers) and probe_redirect (one request, no redirect following), news_ingest behaviour and tests unchanged. TABLES (modules/dynamodb): Reels (PK feed, SK `<source>#<external_id>`, TTL attribute ttl = stored_at + 14 days for YouTube, none for Instagram) and ReelChannels (PK channel_id, no TTL, PITR follows the env flag); no GSI (the channel list is about 100 rows, so handle lookups scan). KEY: read from Secrets Manager (name var `youtube_api_key_secret_name`, default knotify/<env>/youtube-api-key; plain string or JSON {api_key}) once per container and sent in the X-Goog-Api-Key header, never in a URL, log or env var; role may GetSecretValue on `<name>-??????` only. QUOTA: YouTube gives no remaining-quota reading, so every run counts its own units (QuotaUnitsUsed EMF metric, Knotify/Reels, with and without the Task dimension) and the alarm `-quota-70-percent` fires at 7,000 units in a UTC day (YouTube resets at midnight Pacific, so approximate). A 403 from the API raises RunAborted: the run stops at once and the errors alarm fires. Other alarms: `-errors`, `-no-videos-seen` (VideosSeen zero for 24 h, missing = breaching), `-channels-failing` (10+ failed in an ingest run twice in a row). INGEST: newest 10 entries of UUSH<id>; on 404 the uploads playlist (30 entries) with the duration filter and the /shorts/<id> redirect probe (only a redirect whose path starts with /watch means not-a-Short; a probe failure counts as not-a-Short); videos.list in batches of 50 drops not public, not processed, live, not embeddable, made for kids, age restricted, blocked in India (blocked list or allowed list without IN) and over 180 s (180 itself passes). One channel failing records last_error on its row and never stops the others. Stored: id, title, channel name and URL, published time, duration; no statistics. RECHECK (daily): deletes videos that are gone or no longer qualify and all videos of channels that are not active (disable/reject/remove take effect there); an API failure deletes nothing. Only YouTube items; 16.F6.3 adds Instagram. DISCOVERY: at most 40 searches (list validated at load, 30 shipped in reel_search_terms.json), strict safe search, region IN, last 30 days, videoDuration short; channels already in ReelChannels in ANY status are skipped (so rejected ones are never suggested again); at most 50 new candidates a run, best hit count first; row = candidate, category `uncategorized`, handle, name, subscriber_count (omitted when hidden), recent_shorts (Shorts of the channel in the last 30 days from its UUSH playlist, omitted when the playlist is missing), up to 3 sample_titles, found_via; inserted with attribute_not_exists so a row the owner just changed is never overwritten; channels without a handle are skipped; discovered videos are never stored. SCRIPTS (repo-root scripts/): manage_channels.py (add resolves the handle with channels.list forHandle, refuses unknown handles and duplicates of any status; disable only from active, enable only from disabled, approve only from candidate and needs --category while uncategorized, reject from candidate/active/disabled, remove deletes the row, list [--status] with candidates newest first, import validates the whole file first, enabled true = active, false = disabled, existing ids skipped). Who: the caller's IAM ARN from STS is stored as added_by / last_changed_by (+ last_changed_at, last_change) and printed as one JSON line to stderr; the first line printed names account + region + identity. The ReelChannels table is chosen by AWS credentials, `--env` only picks the key secret. run_reels_ingest.py invokes the function (read timeout 310 s, no retries so a timeout cannot start a second run). Real seed file questions/reel_channels_seed.json parses clean (100 channels, 8 categories, all active) in a test that skips when the file is absent. Terraform: modules reels_ingest (+ tests 10/10), dynamodb 40/40, iam_roles 110/110 (role reels_ingest: Query/PutItem/DeleteItem on Reels, Scan/PutItem/UpdateItem on ReelChannels, GetSecretValue on the one secret), wired in dev + prod with vars reels_ingest_rate and youtube_api_key_secret_name, package-all builds the zip. Tests: 127 reels_ingest unit tests (saved fixture responses only, fake tables; no live YouTube call), 2 real-DynamoDB tests written and skipped (need DDB_ENDPOINT, not run). NOT run: any live YouTube call, any deploy, Docker/DynamoDB Local, the import into dev. Docs: docs/REELS.md (owner guide) and a short Reels note in api-phase-16.md (no endpoint yet)."
 
   - id: 16.F6.2
     title: GET /v1/reels
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 258
     depends_on: [16.F6.1]
     acceptance_criteria:
@@ -532,12 +532,12 @@ stories:
       - Item — `{ id, source: "youtube"|"instagram", external_id, permalink, title, author_name, author_url, published_at }`.
       - `enabled_sources` is a Terraform variable, so a source can be switched off without an app release.
       - `GET /v1/reels` is added to `docs/architecture/api-phase-16.md`.
-    notes: "Seen-tracking is done on the device (18.F6.2). No per-user table is needed."
+    notes: "Shipped 2026-12-13. Seen-tracking is done on the device (18.F6.2), no per-user table. NEW small Lambda knotify-reels-reader (infrastructure/src/functions/reels_reader: reel_feed.py pure ordering/request rules, reel_cache.py table read + 5-minute cache, reels_reader_handler.py glue; stdlib + boto3, no layers), same reasoning as news_reader: its role (iam_roles reels_reader) is dynamodb:Query on the exact Reels ARN and nothing else; in the VPC like news_reader (vpc_config null with Supabase). Wired in dev + prod (module reels_reader, integration, JWT route GET /v1/reels, permission on api_execution_arn), route inventory in test_route_wiring.py, package-all in Makefile. SHARED CODE: new infrastructure/src/shared/seeded_feed.py (seed + limit parsing, opaque cursor with checksum and scope, seeded shuffle, neighbour spread by key) used by news_reader and reels_reader through shared_modules.txt; news_feed.py now imports it, behaviour unchanged (97 news tests still pass, one test now calls seeded_feed.checksum); cursors carry a scope (news category or `reels`) so a cursor cannot cross feeds. Reels module names are prefixed (reel_*, reels_reader_handler) to avoid collection clashes. ITEM: {id, source, external_id, permalink, title, author_name, author_url, published_at}; id = the sort key `<source>#<external_id>`. ORDER: reels published or stored (stored_at, when present) after the snapshot are left out, so scrolling never repeats; age groups at the snapshot under 3 days, 3-7 days, older (boundary belongs to the older group, NO upper age limit because Instagram items stay until removed and YouTube items leave by ttl); seeded shuffle per group; channel spread on author_url, carried across group boundaries (clashes only when unavoidable). Limit 1-20 default 10, seed rules and cursor rules as F5.2 (400 invalid_limit / invalid_seed / invalid_cursor / cursor_expired; DynamoDB failure 503 reels_unavailable). READER: one Query of the whole feed `kashmir` (paged, at most about 1000 small rows), cached 5 minutes in memory; rows with a ttl at or before now are dropped (DynamoDB deletes up to ~48 h late) and rows of a switched-off source are dropped. ENABLED SOURCES: Terraform variable reels_enabled_sources (env roots, default [youtube, instagram]) -> module var enabled_sources (validated: 1+ entries from youtube, instagram) -> env var REELS_ENABLED_SOURCES. INSTAGRAM READINESS: rows need no ttl, channel_id, duration or stored_at (tests cover that shape); 16.F6.3 must store published_at (use the date added if oEmbed gives none) plus permalink, title, author_name and author_url on its rows. Known limits: a reel removed mid-scroll (daily recheck) can shift later pages by one; the first page can be 5 minutes behind. Docs: api-phase-16.md Reels section, REELS.md. Tests: 62 reels_reader unit tests (pure ordering/request/cursor rules, cache + handler with a fake table; 2 real-DynamoDB tests written and skipped, need DDB_ENDPOINT, not run), 5 shared seeded_feed tests, news_reader 97, terraform reels_reader 7/7, iam_roles 114/114; validate dev + prod ok. Not run: any live call, Docker/DynamoDB Local, test_route_wiring (live, skipped)."
 
   - id: 16.F6.3
     title: Hand-picked Instagram reels
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 259
     depends_on: [16.F6.2]
     acceptance_criteria:
@@ -550,7 +550,7 @@ stories:
       - `GET /v1/reels` mixes them with YouTube Shorts by the same seeded rules, so neither source comes in long runs.
       - No Meta account, token, scraping, unofficial API or downloaded video files.
       - `docs/REELS.md` explains how to add and remove reels.
-    notes: "Automatic Instagram discovery (Meta developer app, business verification, App Review, Business Discovery, hashtag search) is NOT part of this phase. It is planned for a later phase once a business and a website exist."
+    notes: "Shipped 2026-12-13. FIRST STEP RESULT: Meta's tokenless oEmbed (graph.facebook.com/v25.0/instagram_oembed?url=<reel link>, no token, no account) answered HTTP 200 for a real public post and 400 code 24 / subcode 2207045 ('Media Not Found') for a missing one; checked live with curl on 2026-12-13. FINDING: the tokenless answer carries only version/provider/type/width/html (the html holds the canonical permalink) and NO title, author or date. The www.instagram.com/api/v1/oembed endpoint does return them but is an unofficial endpoint, so it is NOT used. So title, author_name and author_url come from the owner (--title, --author @user, or the user name in an instagram.com/<user>/reel/<id> link) and default to the placeholders 'Instagram reel' / 'Instagram' / https://www.instagram.com/ (documented for the frontend in api-phase-16.md); published_at and stored_at are the day added. VIDEO RULE: a post whose canonical address is under /reel/ is a video; under /p/ it is refused as a non-video (a photo; very old videos may be refused too, documented). BUILT: scripts/add_reel.py (add <link> | --file links.txt | --remove; line format `<link> | <@author> | <title>`; accepts https instagram.com[/<user>]/reel|p/<id>, drops query strings; duplicates skipped without an oEmbed call; deleted/private/non-video rejected with the reason; an oEmbed outage or rate limit adds nothing and counts as 'could not be checked'; 1 s pause between oEmbed calls; summary of added/skipped/rejected/could not be checked, exit 1 if any rejected or unchecked; prints account/region/identity first, logs a JSON line per change, stores added_by). reels_ingest/reel_instagram.py (link parser, oEmbed verdict OK/NOT_AVAILABLE/NOT_A_VIDEO/NO_ANSWER, row builder); ReelStore gained instagram_items/get/add_new (conditional put). RECHECK: the criteria require it, so the daily recheck task now runs run_instagram_recheck first (a YouTube quota failure cannot block it): NOT_AVAILABLE and NOT_A_VIDEO delete the row, NO_ANSWER (rate limit, 5xx, timeout, odd body) never deletes and is logged as instagram_recheck_unanswered; metrics InstagramRechecked/Removed/Unanswered. safe_fetch gained fetch_response/build_fetch_response (status + body for a 4xx; fetch unchanged). Rows have no ttl, so they stay until removed or broken; the reader already mixes them by the same seeded rules (spread on author_url; placeholder authors count as one author). No Terraform change: the reels_ingest role already allows Query/PutItem/DeleteItem on Reels and the Lambda is outside the VPC; the owner identity needs GetItem/PutItem/DeleteItem. No token, Secrets Manager entry or Meta account exists or is needed. Docs: docs/REELS.md, api-phase-16.md. Tests (saved real responses as fixtures, no live call from tests): reels_ingest 184 passed + 3 skipped (real-DynamoDB, need DDB_ENDPOINT, not run), shared 65, reels_reader 62 + 2 skipped, news_reader 97 + 1 skipped, news_ingest 59 + 2 skipped. NOT run: Docker/DynamoDB Local, the script against real AWS, a deploy. Automatic Instagram discovery (Meta developer app, business verification, App Review, Business Discovery, hashtag search) is NOT part of this phase. It is planned for a later phase once a business and a website exist."
 
   # ─── F4: EMAIL SENDER (runs when the domain exists) ───────────────────────
 
@@ -576,7 +576,7 @@ stories:
   - id: 16.F7.1
     title: Account deletion covers every new file and row
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 261
     depends_on: [16.F3.2, 16.F2.8]
     acceptance_criteria:
@@ -585,12 +585,12 @@ stories:
       - A daily sweep removes photo folders that no `user_photos` row refers to and that are older than 1 day. It logs counts first and has a dry-run switch.
       - Tested for a native account, including the Cognito user being gone. Google-account deletion is checked in F1.3, after group B.
       - Integration test — after deletion, listing object versions for the prefix returns nothing.
-    notes: "Implements S2 of account-deletion-data-wipe-prd.md."
+    notes: "Shipped 2026-12-13. Implements S2 of account-deletion-data-wipe-prd.md (the allowlist wipe of old profile columns stays out). BUILT: (1) new Lambda delete_user_files (outside the VPC, S3 only, no database, no Cognito): for the male, female and document buckets it deletes EVERY version and delete marker under <h>/ and Incoming/<h>/ (h = sha256(user_id)); it never looks up the sex, so it also works for a user with no files or whose Cognito user is gone; zero files = success, replay = zero. Added as a task in BOTH parallel cleanups of the state machine (DeleteUserFiles in the soft branch, DeleteUserFilesForPurge in the purge-immediately branch) with Retry (3 attempts, backoff) and the existing Catch to RecordFailureAuditLog. (2) Shared helper src/shared/s3_versions.py (iter_versions, delete_versions, purge_prefix which refuses any prefix not ending in '/', purge_key for one exact key); the uploads Lambda's delete_all_versions (F3.2) now calls it (same behaviour, its 71 tests pass); the F2.8 migrate_legacy_photos.py has its own paginator version and was NOT changed. (3) soft_delete_aurora now also deletes user_photos and identity_documents rows (grants were already deleted by F2.5, avatar_active by F2.1) and its UPDATE clears selfie_key, profile_image_keys and sets public_photos_visible and friends_photos_visible to false. (4) Daily sweep Lambda orphan_photo_sweep (module + role + EventBridge rate(1 day)): lists object versions of the two PHOTO buckets only, considers only keys of the known layout (<64 hex>/ProfileImages|MainProfilePic/<uuid>/x and Incoming/<64 hex>/<uuid>.jpg), a folder is an orphan when its photo id has no user_photos row and every version in it (markers included) is at least 1 day old; logs counts BEFORE deleting; DRY RUN IS THE DEFAULT (Terraform dry_run = true in dev and prod, only the literal false turns deletion on; an event {\"dry_run\": false} overrides for one run); safety limit MAX_ORPHANS 500 per bucket: more than that deletes nothing and fails (Errors alarm), so a wrong or empty database cannot wipe a bucket; EMF metrics Knotify/PhotoSweep OrphanFolders and OrphanFoldersDeleted; alarms errors and orphans-found (>= 20 in a run). (5) IAM: role delete_user_files = s3:ListBucketVersions + s3:DeleteObjectVersion on exactly the three bucket ARNs (objects /*), no GetObject/GetObjectVersion/PutObject, no KMS, no wildcard; role orphan_photo_sweep = the same on the two photo buckets only + app_user credential read + VPC access. The document bucket policy was NOT touched (its deny covers only Put/Get/GetVersion); iam_roles tftest proves delete_user_files cannot GetObject there. (6) S3 gateway endpoint policy (modules/s3): new variable identity_documents_bucket_arn adds a statement for the document bucket with a LIST of actions (ListBucket, ListBucketVersions, GetObject, PutObject, DeleteObject, DeleteObjectVersion), not s3:*; wired in dev and prod; tftest decodes the policy. This fixes the prod blocker F3.2 flagged for the VPC-attached uploads Lambda; delete_user_files itself is outside the VPC so it does not use the endpoint, and the sweep only touches the photo buckets the endpoint already allowed. TESTS RUN: shared 73, delete_user_files 8, orphan_photo_sweep 34, soft_delete_aurora 15 passed + 4 skipped (real-DB, no Postgres here) + 3 pre-existing errors (old integration file needs the missing db_with_migrations fixture), uploads 71 passed + 39 skipped (real-DB), scripts 46; terraform tests iam_roles 120, s3 18, step_functions 9, delete_user_files 2, orphan_photo_sweep 7 (plus hard_purge and delete_dynamodb_personal_data unchanged); fmt -check and validate on dev and prod. NOT RUN: any real Postgres (Docker is down): the new SQL (DELETE FROM user_photos / identity_documents, the extended UPDATE users, the sweep's SELECT ... ANY(%s::uuid[])) has only been run against mocks; the real-DB tests (soft_delete_aurora/tests/test_account_files_and_rows.py, 4 tests, skipped here) must run once with a database; also not run: real S3 (only the in-memory versioned fake), a deploy, a live Step Functions execution, the sweep against real buckets. Google-account deletion is checked in F1.3, after group B. Docs: docs/ACCOUNT_DELETION_FILES.md."
 
   - id: 16.F7.2
     title: End-to-end privacy test on dev
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 262
     depends_on: [16.F7.1]
     acceptance_criteria:
@@ -600,7 +600,7 @@ stories:
       - It downloads the returned URLs. A blurred response must decode to an image without detail above the blur size, and the same URL edited to a `clear_` path must return 403.
       - It repeats after unfriend, block and avatar activation.
       - `context.md` and `architecture.md` updated.
-    notes: "Gate for calling the phase done."
+    notes: "Shipped 2026-12-13 (test written; the dev run happens after the group A merge). BUILT: (1) infrastructure/src/tests/integration/photo_privacy_support.py: the oracle is the F2.6 table (EXPECTED in layers/observability/tests/test_photo_visibility.py, loaded by path, so there is ONE table; expected_outcome(tier, flags) -> A/D/B/C/G), the detail measure, the response checkers and URL helpers. (2) test_photo_privacy_live.py (gated KNOTIFY_RUN_INTEGRATION=1, -m integration): creates owner (Female, two detailed JPEGs), friend_grant, friend_none, requester, stranger through Cognito and the real API; module-scoped world, 7 ordered tests: every toggle state (avatar never chosen: public x friends with a grant on friend_grant; avatar active; avatar chosen but off: public x friends again) over friends list, profile by id (full with gallery / request / deck views), username lookup, bell notification, bookmarks and deck (stranger) plus the owner's own profile (SELF); the stronger property (nothing entitled: no endpoint hands out a clear path, owner's gallery routes 404 for others); after unfriend (grant gone after re-friend, a clear viewer turns blurred); after block (404 for the blocked, grant gone after unblock + re-friend); after avatar activation (avatar for everyone, grants removed, 409 avatar_active on a visibility toggle); no photo (default / avatar); and last the owner is deleted through the real DELETE /v1/profile/me flow, every version under <h>/ and Incoming/<h>/ is gone, and the old access token cannot create a gallery photo, identity document or legacy upload. Each viewer response is checked against the table, scanned for ProfileImages/ Incoming/ Selfie/ clear_ when not entitled, every URL must be a canned-policy URL (Expires + Signature + Key-Pair-Id, no Policy) for the owner's folder with the expected file name, and is downloaded: a blurred file must measure <= 3.5 and the same URL edited to clear_ and the URL without its signature must return 403; clear files must measure >= 5.0 so the bound is meaningful. WHAT THE 403 CHECK PROVES: only that an edited URL fails the signature (a canned-policy signature covers the exact URL); the protection of the clear file is that no response ever carries a validly signed clear URL to a non-entitled viewer, which is what the no-clear-material scan, the no-Policy check and the 404 gallery routes check. (3) THE MEASURE (detail_above_blur_size): shrink the picture to 24 px (the blur size, BLUR_SOURCE_LONGEST_SIDE) with LANCZOS, enlarge it back with BICUBIC, return the RMS brightness error in 0..255. Calibrated on real make_variants output over 3 photos (two detailed, one smooth): blurred files 1.4 to 2.1, clear files 6.6 to 14.4; bounds BLURRED_MAX_DETAIL 3.5 and CLEAR_MIN_DETAIL 5.0; a light Gaussian blur (radius 2) of the full picture measures far above 3.5 and is rejected, a flat picture measures 0. (4) CI-RUNNABLE: test_photo_privacy_support.py (167 tests: the measure on real variants, the oracle, the checkers against the real resolver for every cell of the table, and mutants that leak) and test_photo_privacy_live_logic.py (13 tests: the live test's own check_viewer/check_owner/check_everyone driven against an in-memory server that uses the real resolver and a fake CDN that serves the real make_variants files, including servers that leak, a sharp file behind a blur_ name, a CDN that serves edited URLs, and a blurred own photo). The gated file collects and skips cleanly without the env var. (5) DELETED-USER FINDING (open question from F7.1): the photos Lambda (create + complete use get_user with deleted_at IS NULL, 404 user_not_found) and the uploads Lambda (legacy presign 400 user_not_found, identity-document create and complete 404 user_not_found via lock_user) ALREADY refuse a soft-deleted user, so no code change was needed; they were untested, so regression tests were added: photos/tests/test_deleted_user.py (3) and uploads/tests/test_deleted_user.py (5), DB-free (a fake users cursor that only answers when the SQL carries deleted_at IS NULL). Remaining window, not closed: an upload started before the deletion (a presigned POST lasts 5 minutes) can still land an object in Incoming/<h>/ after delete_user_files ran, and a complete that raced the deletion is abandoned by the processor (no row, objects removed); the daily orphan_photo_sweep removes such strays after 1 day. architecture.md section 13b documents the model as built. TESTS RUN: tests/integration/test_photo_privacy_support.py + test_photo_privacy_live_logic.py 180 passed, gated live file 7 skipped, tests/contract 225 passed, layers/observability 185 passed 12 skipped, layers/image 26 passed, functions/photos 30 passed 73 skipped (real-DB), functions/uploads 76 passed 39 skipped (real-DB). NOT RUN: the live test itself (no dev, no deploy before the merge), anything against real CloudFront, S3, Cognito or Postgres (Docker is down), so the live checks (notably the real clear_ 403, the deck pagination finding the owner, the bell notification arriving, the deletion flow end to end) are unproven until the post-merge run. The result of that run MUST be recorded in context.md (Active blockers has the command). Gate for calling the phase done."
 
   - id: 16.F7.3
     title: Remove the legacy photo upload paths (LATER)

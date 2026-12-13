@@ -25,6 +25,7 @@ variable "lambda_arns" {
     deactivate_chat_rooms      = string
     soft_delete_aurora         = string
     delete_dynamodb_personal   = string
+    delete_user_files          = string
     anonymize_chat_messages    = string
     hard_purge_now             = string
     hard_delete_user_chat_msgs = string

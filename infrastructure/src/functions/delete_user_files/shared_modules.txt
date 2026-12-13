@@ -1,0 +1,2 @@
+# Modules copied from infrastructure/src/shared/ into this function's zip.
+s3_versions.py

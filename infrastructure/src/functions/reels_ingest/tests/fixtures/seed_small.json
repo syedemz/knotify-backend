@@ -1,0 +1,23 @@
+[
+  {
+    "channel_id": "UCDkOJYIogu_Kqc3qVFt9UTA",
+    "handle": "@the.umar.",
+    "name": "The Umar",
+    "category": "Your picks",
+    "enabled": true
+  },
+  {
+    "channel_id": "UCHYnIIFPbhEUCbLt1Vm8d_g",
+    "handle": "@kashurboi1",
+    "name": "Kashur Boi",
+    "category": "Comedy and creators",
+    "enabled": true
+  },
+  {
+    "channel_id": "UCBWYpR6EeEK66wLmfNJ4n3Q",
+    "handle": "@oldnews",
+    "name": "Old News",
+    "category": "Daily news",
+    "enabled": false
+  }
+]

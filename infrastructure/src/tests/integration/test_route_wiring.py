@@ -54,6 +54,24 @@ Routes under test (20 total, enumerated from dev/main.tf):
     POST /v1/profile/photos
     POST /v1/profile/selfie
 
+  16.F2.3 / photos gallery (7 routes):
+    POST   /v1/profile/gallery
+    GET    /v1/profile/gallery
+    DELETE /v1/profile/gallery
+    POST   /v1/profile/gallery/{photoId}/complete
+    GET    /v1/profile/gallery/{photoId}
+    DELETE /v1/profile/gallery/{photoId}
+    PUT    /v1/profile/gallery/{photoId}/main
+
+  16.F2.4 / photo privacy settings (2 routes):
+    GET   /v1/profile/photo-settings
+    PATCH /v1/profile/photo-settings
+
+  16.F3.2 / identity documents (3 routes, uploads Lambda):
+    POST /v1/profile/identity-document
+    GET  /v1/profile/identity-document
+    POST /v1/profile/identity-document/{documentId}/complete
+
 NOTE (drift advisory — 2026-06-10):
   Dev infrastructure is currently destroyed. These tests are authored and
   committed so CI can run them on the next terraform apply. Until that apply
@@ -111,6 +129,9 @@ _EXPECTED_ROUTE_KEYS: frozenset[str] = frozenset(
         # story 6.2 — friends
         "GET /v1/friends",
         "DELETE /v1/friends/{userId}",
+        # story 16.F2.5 — per-friend photo access
+        "PUT /v1/friends/{userId}/photo-access",
+        "DELETE /v1/friends/{userId}/photo-access",
         "GET /v1/friend-requests",
         "POST /v1/friend-requests",
         "POST /v1/friend-requests/{id}/accept",
@@ -132,6 +153,25 @@ _EXPECTED_ROUTE_KEYS: frozenset[str] = frozenset(
         # story 15.F1.5 — uploads
         "POST /v1/profile/photos",
         "POST /v1/profile/selfie",
+        # story 16.F2.3 — photo gallery
+        "POST /v1/profile/gallery",
+        "GET /v1/profile/gallery",
+        "DELETE /v1/profile/gallery",
+        "POST /v1/profile/gallery/{photoId}/complete",
+        "GET /v1/profile/gallery/{photoId}",
+        "DELETE /v1/profile/gallery/{photoId}",
+        "PUT /v1/profile/gallery/{photoId}/main",
+        # story 16.F2.4 — photo privacy settings
+        "GET /v1/profile/photo-settings",
+        "PATCH /v1/profile/photo-settings",
+        # story 16.F3.2 � identity documents
+        "POST /v1/profile/identity-document",
+        "GET /v1/profile/identity-document",
+        "POST /v1/profile/identity-document/{documentId}/complete",
+        # story 16.F5.2 - news
+        "GET /v1/news",
+        # story 16.F6.2 - reels
+        "GET /v1/reels",
     ]
 )
 
