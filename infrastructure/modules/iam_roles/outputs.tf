@@ -53,6 +53,8 @@ output "role_arns" {
 
     # Story 16.F5.2 — news_reader IAM role (DynamoDB Query on NewsArticles only)
     news_reader = aws_iam_role.news_reader.arn
+    # Story 16.F6.2 - reels_reader IAM role (DynamoDB Query on Reels only)
+    reels_reader = aws_iam_role.reels_reader.arn
     # Story 16.F6.1 - reels_ingest IAM role (Reels + ReelChannels tables, YouTube key secret)
     reels_ingest = aws_iam_role.reels_ingest.arn
     # Story 15.F2.2 — notifications_reader IAM role (DynamoDB Query + UpdateItem on Notifications)

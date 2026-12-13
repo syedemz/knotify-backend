@@ -2302,6 +2302,48 @@ resource "aws_iam_role_policy" "news_reader_dynamodb" {
 }
 
 # ===========================================================================
+# Role: reels_reader (story 16.F6.2)
+#
+# For the reels_reader Lambda behind GET /v1/reels. Reads the Reels table and
+# nothing else: no Postgres, no secrets, no other table, no writes.
+#
+# In the VPC (private subnets + lambda SG) to reach the DynamoDB gateway
+# endpoint, same as news_reader; vpc_config is null with Supabase.
+#
+# DynamoDB, Reels only:
+#   dynamodb:Query - every reel of the feed (no GSI, so the table ARN is enough)
+# ===========================================================================
+
+resource "aws_iam_role" "reels_reader" {
+  name               = "knotify-${var.environment}-reels-reader"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "reels_reader_vpc_access" {
+  role       = aws_iam_role.reels_reader.name
+  policy_arn = local.vpc_access_policy_arn
+}
+
+data "aws_iam_policy_document" "reels_reader_dynamodb" {
+  statement {
+    sid    = "ReelsQuery"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+    ]
+    resources = [
+      var.reels_table_arn != "" ? var.reels_table_arn : "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/Reels",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "reels_reader_dynamodb" {
+  name   = "reels-reader-dynamodb"
+  role   = aws_iam_role.reels_reader.name
+  policy = data.aws_iam_policy_document.reels_reader_dynamodb.json
+}
+
+# ===========================================================================
 # Role: reels_ingest (story 16.F6.1)
 #
 # For the reels_ingest Lambda (3-hourly ingest, daily recheck, daily discovery,

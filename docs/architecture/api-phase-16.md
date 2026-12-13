@@ -873,14 +873,93 @@ GET /v1/news?category=kashmir&seed=a1b2c3&limit=20&cursor=<next_cursor from the 
 GET /v1/news?category=international
 ```
 
-## Reels (story 16.F6.1)
+## Reels (stories 16.F6.1, 16.F6.2)
 
-No endpoint yet. Story 16.F6.1 only fills the `Reels` table with YouTube Shorts and keeps
-the channel list in `ReelChannels`, both managed by the owner without a deploy (see
-`docs/REELS.md`). `GET /v1/reels` arrives in story 16.F6.2; the frontend should wait for
-that section. What the app will receive per item is already fixed by the stored fields:
-`id`, `source` (`youtube`), `external_id` (the video id), `permalink`
-(`https://www.youtube.com/shorts/<id>`), `title`, `author_name`, `author_url`,
-`published_at`. The app embeds `external_id` with the YouTube player and never calls the
-YouTube API.
+A shuffled feed of short videos for the Reels tab. The server returns links and
+text only, never video files. Today every item is a YouTube Short (ingested by
+`reels_ingest`, see `docs/REELS.md`); hand-picked Instagram reels join in story
+16.F6.3 with the same item shape, so the app should already switch on `source`.
+The app never calls the YouTube API and never holds a channel list.
 
+### GET /v1/reels
+
+Query parameters:
+
+| Name | Required | Rule |
+|------|----------|------|
+| `seed` | no | 1 to 64 characters from `A-Z a-z 0-9 _ -`. Same seed, same order; a new seed, a new order. Left out on the first request, the server picks one and keeps it inside `next_cursor`. |
+| `cursor` | no | The `next_cursor` of the previous page, passed back unchanged. Never build or read it; its format may change. |
+| `limit` | no | 1 to 20, default 10. |
+
+Response `200`:
+
+```json
+{
+  "reels": [
+    {
+      "id": "youtube#dQw4w9WgXcQ",
+      "source": "youtube",
+      "external_id": "dQw4w9WgXcQ",
+      "permalink": "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+      "title": "Shikara ride on Dal Lake",
+      "author_name": "Kashmir Vlogs",
+      "author_url": "https://www.youtube.com/channel/UC1234567890abcdefghijkl",
+      "published_at": "2026-12-13T08:15:00Z"
+    }
+  ],
+  "next_cursor": "eyJ2IjoxLCJjIjoicmVlbHMiLC..."
+}
+```
+
+- `id` is stable for a reel and unique across sources (`<source>#<external_id>`).
+  Use it as the list key and for the device's seen-list. The server keeps no
+  per-user state.
+- `source` is `youtube` or `instagram`. For `youtube`, embed `external_id` with
+  the YouTube player; `permalink` is the public address of the Short.
+- `next_cursor` is `null` on the last page. Stop asking then. An empty `reels`
+  array with a `null` cursor means nothing is available (for example every
+  source is switched off): show the empty state.
+- A reel that is removed or expires while the user scrolls simply stops
+  appearing; if that happens between two pages one reel may be skipped.
+
+How the order is built:
+
+1. Reels are grouped by age: under 3 days, 3 to 7 days, older (YouTube reels
+   leave after 14 days; hand-picked ones stay until the owner removes them).
+   Groups keep that order, newer first.
+2. Inside a group the reels are shuffled with the seed.
+3. Two neighbours never come from the same channel (`author_url`) when that can
+   be avoided, also across a group boundary.
+
+Scrolling rules the app can rely on:
+
+- Pages of one scroll never repeat a reel. The cursor holds a snapshot time, and
+  reels published or stored after it are not part of that scroll; they appear
+  when the app starts a new one.
+- To refresh, start again without a cursor and with a new seed. Keep the same
+  seed only while following `next_cursor`.
+- A cursor works for 24 hours. After that the answer is `400 cursor_expired`:
+  start again without a cursor.
+- A first page can be up to 5 minutes behind the table (the server keeps the
+  reels in memory for 5 minutes).
+- The owner can switch a source off for every app version (Terraform variable
+  `reels_enabled_sources`); its reels then vanish from the feed with no release.
+
+Errors (all `{ "error": "<code>" }`):
+
+| Status | Code | When |
+|--------|------|------|
+| 400 | `invalid_limit` | `limit` is not a whole number from 1 to 20. |
+| 400 | `invalid_seed` | `seed` is empty, longer than 64 characters or has other characters. |
+| 400 | `invalid_cursor` | The cursor is damaged or edited, was not made by this endpoint, or `seed` differs from the seed inside it. |
+| 400 | `cursor_expired` | The cursor is older than 24 hours. |
+| 401 | (gateway) | No valid access token. |
+| 503 | `reels_unavailable` | The reels table could not be read. Retry later. |
+
+Examples:
+
+```
+GET /v1/reels
+GET /v1/reels?seed=a1b2c3&limit=10
+GET /v1/reels?seed=a1b2c3&limit=10&cursor=<next_cursor from the page above>
+```

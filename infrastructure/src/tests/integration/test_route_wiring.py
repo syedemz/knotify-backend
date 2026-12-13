@@ -170,6 +170,8 @@ _EXPECTED_ROUTE_KEYS: frozenset[str] = frozenset(
         "POST /v1/profile/identity-document/{documentId}/complete",
         # story 16.F5.2 - news
         "GET /v1/news",
+        # story 16.F6.2 - reels
+        "GET /v1/reels",
     ]
 )
 

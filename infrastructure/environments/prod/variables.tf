@@ -178,3 +178,9 @@ variable "youtube_api_key_secret_name" {
   type        = string
   default     = "knotify/prod/youtube-api-key"
 }
+
+variable "reels_enabled_sources" {
+  description = "Story 16.F6.2. Sources GET /v1/reels serves: youtube, instagram (at least one). Remove one and apply to switch it off for every app version, no release needed."
+  type        = list(string)
+  default     = ["youtube", "instagram"]
+}

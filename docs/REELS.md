@@ -2,7 +2,8 @@
 
 The `knotify-reels-ingest-<env>` Lambda keeps the `Reels` DynamoDB table filled with
 YouTube Shorts from a list of channels that the owner manages **without any deploy**.
-`GET /v1/reels` (story 16.F6.2) will serve them to the app, and story 16.F6.3 adds
+`GET /v1/reels` (story 16.F6.2, Lambda `knotify-reels-reader-<env>`, contract in
+`docs/architecture/api-phase-16.md`) serves them to the app, and story 16.F6.3 adds
 hand-picked Instagram reels to the same table. The app never searches YouTube and never
 holds a channel list.
 
@@ -126,3 +127,11 @@ https only, the host must resolve to public addresses and the connection is pinn
 checked address, redirects are re-checked, 5 s socket and 15 s total timeouts, 2 MB cap even
 after gzip, and an honest User-Agent (`KnotifyReelsIngest/1.0`). The only hosts it talks to
 are `www.googleapis.com` and `www.youtube.com`.
+
+## Switching a source off (no app release)
+
+`GET /v1/reels` serves the sources listed in the Terraform variable `reels_enabled_sources`
+(default `["youtube", "instagram"]`, at least one). To stop serving one, remove it from the
+list in the environment's `terraform.tfvars` and apply. The reels stay in the table; the app
+just stops receiving them, within the 5-minute cache of the reader Lambda. Add the source back
+to bring them back.

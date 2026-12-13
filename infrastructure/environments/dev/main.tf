@@ -2144,6 +2144,51 @@ resource "aws_lambda_permission" "news_reader_api_gateway" {
 }
 
 # ---------------------------------------------------------------------------
+# reels_reader Lambda - story 16.F6.2
+#
+# One route: GET /v1/reels (JWT authorizer). Reads the Reels table with
+# dynamodb:Query only (reels_reader role). Placed in the VPC like push_tokens,
+# to reach the DynamoDB endpoint; local.db_vpc_config is null with Supabase.
+# No layers.
+# ---------------------------------------------------------------------------
+
+module "reels_reader" {
+  source = "../../modules/reels_reader"
+
+  function_name   = "knotify-reels-reader-${var.environment}"
+  filename        = "${path.module}/../../../build/reels_reader.zip"
+  role_arn        = module.iam_roles.role_arns["reels_reader"]
+  table_name      = module.dynamodb.reels_table_name
+  enabled_sources = var.reels_enabled_sources
+  vpc_config      = local.db_vpc_config
+}
+
+resource "aws_apigatewayv2_integration" "reels_reader" {
+  api_id                 = module.api_gateway.api_id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = module.reels_reader.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "get_reels" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /v1/reels"
+  target             = "integrations/${aws_apigatewayv2_integration.reels_reader.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# source_arn uses api_execution_arn (NOT default_stage_arn) per hotfix #86.
+resource "aws_lambda_permission" "reels_reader_api_gateway" {
+  statement_id  = "AllowReelsReaderAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.reels_reader.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/reels"
+}
+
+# ---------------------------------------------------------------------------
 # knotify-notifications Lambda — story 15.F2.2
 #
 # Handles two routes:

@@ -2603,6 +2603,79 @@ run "role_arns_output_contains_news_reader" {
 }
 
 # ---------------------------------------------------------------------------
+# reels_reader role tests - story 16.F6.2
+# ---------------------------------------------------------------------------
+
+run "reels_reader_can_only_query_the_reels_table" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    reels_table_arn               = "arn:aws:dynamodb:eu-central-1:123456789012:table/Reels"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.reels_reader_dynamodb.statement) == 1
+      && one(data.aws_iam_policy_document.reels_reader_dynamodb.statement).actions == toset(["dynamodb:Query"])
+      && one(data.aws_iam_policy_document.reels_reader_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/Reels"])
+    )
+    error_message = "reels_reader may only Query the exact Reels table ARN"
+  }
+}
+
+run "reels_reader_table_falls_back_to_the_exact_table_name_not_a_wildcard" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = one(data.aws_iam_policy_document.reels_reader_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/Reels"])
+    error_message = "without an explicit ARN the role must still name the table, never use a wildcard"
+  }
+}
+
+run "reels_reader_carries_vpc_access_and_one_dynamodb_inline_policy" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.reels_reader_vpc_access.role == "knotify-test-reels-reader" && aws_iam_role_policy.reels_reader_dynamodb.name == "reels-reader-dynamodb"
+    error_message = "reels_reader must carry VPC access and one DynamoDB inline policy"
+  }
+}
+
+run "role_arns_output_contains_reels_reader" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.reels_reader
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-reels-reader"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["reels_reader"] == "arn:aws:iam::123456789012:role/knotify-test-reels-reader"
+    error_message = "role_arns[reels_reader] must be wired to aws_iam_role.reels_reader.arn"
+  }
+}
+
+# ---------------------------------------------------------------------------
 # reels_ingest role tests - story 16.F6.1
 # ---------------------------------------------------------------------------
 

@@ -170,6 +170,8 @@ package-all:
 	$(MAKE) package FUNC=news_reader
 	@echo "[package-all] Building reels_ingest function ..."
 	$(MAKE) package FUNC=reels_ingest
+	@echo "[package-all] Building reels_reader function ..."
+	$(MAKE) package FUNC=reels_reader
 	@echo "[package-all] Done — all artifacts in $(BUILD_DIR)/"
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import news_feed
+import seeded_feed
 from news_feed import Article, RequestError
 
 SNAPSHOT_TIME = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
@@ -271,7 +272,7 @@ def test_given_garbage_when_decoded_then_it_is_rejected(token):
 def test_given_a_cursor_with_a_bad_field_even_with_a_matching_checksum_when_decoded_then_it_is_rejected(field, value):
     payload = {"v": 1, "c": "kashmir", "s": "seed1", "t": SNAPSHOT, "o": 40}
     payload[field] = value
-    payload["k"] = news_feed._checksum("kashmir", "seed1", payload["t"], payload["o"]) if isinstance(payload["t"], int) and isinstance(payload["o"], (int, str)) else "x"
+    payload["k"] = seeded_feed.checksum("kashmir", "seed1", payload["t"], payload["o"]) if isinstance(payload["t"], int) and isinstance(payload["o"], (int, str)) else "x"
     token = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
     with pytest.raises(RequestError) as error:
         news_feed.decode_cursor(token, "kashmir", None, SNAPSHOT)
