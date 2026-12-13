@@ -283,6 +283,11 @@ module "iam_roles" {
   # secrets (story 15.F1.6). Forward references resolved after module "photos_cloudfront".
   male_cf_signing_key_secret_arn   = module.photos_cloudfront.male_cf_signing_key_secret_arn
   female_cf_signing_key_secret_arn = module.photos_cloudfront.female_cf_signing_key_secret_arn
+
+  # Scope uploads_writer role's access to the identity-document bucket and its KMS
+  # key (story 16.F3.1). No other role is given either.
+  identity_documents_bucket_arn  = module.identity_documents.bucket_arn
+  identity_documents_kms_key_arn = module.identity_documents.kms_key_arn
 }
 
 # ---------------------------------------------------------------------------
@@ -1705,6 +1710,20 @@ module "s3" {
 }
 
 # ---------------------------------------------------------------------------
+# Identity-document bucket — story 16.F3.1
+#
+# One bucket for the ID documents of both sexes, kept apart from the photo
+# buckets: own KMS key, no CloudFront, only the uploads Lambda role can write or
+# read objects. The bucket name is passed to the uploads Lambda below.
+# ---------------------------------------------------------------------------
+
+module "identity_documents" {
+  source = "../../modules/identity_documents"
+
+  environment = var.environment
+}
+
+# ---------------------------------------------------------------------------
 # knotify-uploads Lambda — story 15.F1.5
 #
 # Implements two routes:
@@ -1739,6 +1758,8 @@ module "uploads" {
     EDGE_SECRET        = module.cloudfront.edge_secret
     MALE_BUCKET_NAME   = module.s3.male_bucket_name
     FEMALE_BUCKET_NAME = module.s3.female_bucket_name
+    # Identity-document bucket — story 16.F3.1
+    DOCUMENT_BUCKET_NAME = module.identity_documents.bucket_name
     # CloudFront signed-URL config — story 15.F1.6
     MALE_CF_DOMAIN               = module.photos_cloudfront.male_cf_domain
     FEMALE_CF_DOMAIN             = module.photos_cloudfront.female_cf_domain

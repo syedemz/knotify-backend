@@ -1,6 +1,6 @@
 {
-  "_comment": "Type guard for the knotify Postgres schema. Updated after each migration that touches column shapes. Consumers import this to validate runtime query results against the declared column set. Generated from migrations 0000-0028.",
-  "version": "0028",
+  "_comment": "Type guard for the knotify Postgres schema. Updated after each migration that touches column shapes. Consumers import this to validate runtime query results against the declared column set. Generated from migrations 0000-0029.",
+  "version": "0029",
   "tables": {
     "users": {
       "columns": {
@@ -110,6 +110,25 @@
       },
       "checks": {
         "photo_access_grants_owner_ne_viewer": { "expression": "owner_id <> viewer_id" }
+      }
+    },
+    "identity_documents": {
+      "added_in": "0029",
+      "columns": {
+        "document_id":  { "type": "uuid",        "nullable": false, "primary_key": true },
+        "user_id":      { "type": "uuid",        "nullable": false, "references": "users.user_id", "on_delete": "cascade" },
+        "s3_key":       { "type": "text",        "nullable": false },
+        "content_type": { "type": "text",        "nullable": false, "allowed": ["application/pdf", "image/jpeg"] },
+        "size_bytes":   { "type": "bigint",      "nullable": false },
+        "status":       { "type": "text",        "nullable": false, "default": "pending", "allowed": ["pending", "uploaded"] },
+        "uploaded_at":  { "type": "timestamptz", "nullable": true }
+      },
+      "indexes": {
+        "idx_identity_documents_user_id": { "type": "btree", "columns": ["user_id"] }
+      },
+      "checks": {
+        "identity_documents_size_positive": { "expression": "size_bytes > 0" },
+        "identity_documents_uploaded_at_when_uploaded": { "expression": "(status = 'uploaded') = (uploaded_at IS NOT NULL)" }
       }
     }
   }

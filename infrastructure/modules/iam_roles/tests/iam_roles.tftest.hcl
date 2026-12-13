@@ -2392,3 +2392,58 @@ run "display_photo_lambdas_read_only_the_two_cf_signing_secrets" {
     error_message = "match, bookmarks/profile, blocks, friends and notifications roles get GetSecretValue on exactly the two CF signing secrets (story 16.F2.7)"
   }
 }
+
+# ---------------------------------------------------------------------------
+# uploads_writer identity-document access — story 16.F3.1
+# ---------------------------------------------------------------------------
+
+run "uploads_writer_identity_documents_policy_is_scoped_to_the_bucket_and_key" {
+  command = plan
+
+  variables {
+    environment                    = "test"
+    aurora_master_user_secret_arn  = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    identity_documents_bucket_arn  = "arn:aws:s3:::knotify-profile-validation-documents-test-abcd1234"
+    identity_documents_kms_key_arn = "arn:aws:kms:eu-central-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy.uploads_writer_identity_documents.role == "knotify-test-uploads-writer"
+    error_message = "The identity-document policy must be attached to the uploads_writer role"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.uploads_writer_identity_documents.statement :
+      !contains(s.resources, "*")
+    ])
+    error_message = "No identity-document statement may use a wildcard resource"
+  }
+
+  assert {
+    condition = contains(
+      flatten([for s in data.aws_iam_policy_document.uploads_writer_identity_documents.statement : s.resources]),
+      "arn:aws:kms:eu-central-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+    )
+    error_message = "KMS access must be scoped to the document bucket key"
+  }
+}
+
+run "only_uploads_writer_references_the_identity_document_bucket" {
+  command = plan
+
+  variables {
+    environment                    = "test"
+    aurora_master_user_secret_arn  = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    identity_documents_bucket_arn  = "arn:aws:s3:::knotify-profile-validation-documents-test-abcd1234"
+    identity_documents_kms_key_arn = "arn:aws:kms:eu-central-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+  }
+
+  assert {
+    condition = !strcontains(
+      join(" ", [for s in data.aws_iam_policy_document.photos_writer_s3.statement : join(",", s.resources)]),
+      "profile-validation-documents"
+    )
+    error_message = "photos_writer must have no access to the identity-document bucket"
+  }
+}

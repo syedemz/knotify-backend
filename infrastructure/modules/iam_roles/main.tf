@@ -1996,6 +1996,52 @@ resource "aws_iam_role_policy" "uploads_writer_s3_put" {
   policy = data.aws_iam_policy_document.uploads_writer_s3_put.json
 }
 
+# Identity-document bucket (story 16.F3.1). The uploads Lambda is the only role
+# with access: it signs presigned POSTs into Incoming/, reads the first bytes
+# of the upload, copies it to its final key, and deletes the Incoming copy and
+# the user's earlier document (story 16.F3.2). ListBucket is granted only so a
+# missing upload answers NoSuchKey instead of AccessDenied. The KMS key is the
+# bucket's own key; no other role is granted it.
+data "aws_iam_policy_document" "uploads_writer_identity_documents" {
+  statement {
+    sid    = "IdentityDocumentObjects"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+    ]
+    resources = [
+      var.identity_documents_bucket_arn != "" ? "${var.identity_documents_bucket_arn}/*" : "arn:aws:s3:::knotify-profile-validation-documents-*/*",
+    ]
+  }
+
+  statement {
+    sid       = "IdentityDocumentBucketList"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [var.identity_documents_bucket_arn != "" ? var.identity_documents_bucket_arn : "arn:aws:s3:::knotify-profile-validation-documents-*"]
+  }
+
+  statement {
+    sid    = "IdentityDocumentKey"
+    effect = "Allow"
+    actions = [
+      "kms:GenerateDataKey",
+      "kms:Decrypt",
+    ]
+    resources = [
+      var.identity_documents_kms_key_arn != "" ? var.identity_documents_kms_key_arn : "arn:aws:kms:*:*:key/*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "uploads_writer_identity_documents" {
+  name   = "uploads-writer-identity-documents"
+  role   = aws_iam_role.uploads_writer.name
+  policy = data.aws_iam_policy_document.uploads_writer_identity_documents.json
+}
+
 # GetSecretValue on the CloudFront signing key secrets so any Lambda using
 # sign_photo_url (knotify_obs._sign_url) can fetch the RSA private key PEM.
 # ARN fallback patterns used in IAM unit tests (photos_cloudfront module not

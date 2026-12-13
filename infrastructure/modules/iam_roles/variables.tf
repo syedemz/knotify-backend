@@ -189,3 +189,19 @@ variable "female_cf_signing_key_secret_arn" {
   type        = string
   default     = ""
 }
+
+# ---------------------------------------------------------------------------
+# Story 16.F3.1 — uploads_writer identity-document bucket access
+# ---------------------------------------------------------------------------
+
+variable "identity_documents_bucket_arn" {
+  description = "ARN of the identity-document S3 bucket (story 16.F3.1). Scopes the uploads_writer object permissions. Pass module.identity_documents.bucket_arn."
+  type        = string
+  default     = ""
+}
+
+variable "identity_documents_kms_key_arn" {
+  description = "ARN of the KMS key that encrypts the identity-document bucket (story 16.F3.1). Scopes uploads_writer's kms:GenerateDataKey and kms:Decrypt. Pass module.identity_documents.kms_key_arn."
+  type        = string
+  default     = ""
+}
