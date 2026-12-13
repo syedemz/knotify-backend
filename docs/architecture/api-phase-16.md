@@ -589,5 +589,102 @@ Notes for the client:
 - A user who sends a friend request (a non-friend) gets PUBLIC tier in the bell;
   after the request is accepted, the same actor resolves at FRIEND tier.
 - A blocked user's `display_photo` in `GET /v1/blocks` is PUBLIC tier too.
-- Friends list and profile by id (`GET /v1/friends`, `GET /v1/profiles/{userId}`)
-  still return the old fields until story 16.F2.8.
+- Friends list, profile by id and own profile were switched in story 16.F2.8
+  (next section).
+
+## Changed responses (story 16.F2.8)
+
+Friends, profile by id and own profile now return the server-decided
+`display_photo` (shapes and the ten visibility cases are in the
+"`display_photo` and `gallery`" section). Like F2.7, the old fields are gone
+(`photo_url`, `chosen_profile_avatar`); old app builds show the default picture
+until the user updates. The server picks the tier from the relationship; the
+client sends nothing.
+
+| Endpoint | Tier | Where | Gallery | Removed |
+| --- | --- | --- | --- | --- |
+| `GET /v1/friends` | FRIEND | `display_photo` on each item of `friends` | never (open the profile for it) | `photo_url`, `chosen_profile_avatar` |
+| `GET /v1/profiles/{userId}`, `"view": "full"` (friend) | FRIEND | `display_photo` | `gallery` when clear photos are allowed (rows 6-8) | `photo_url`, `chosen_profile_avatar` |
+| `GET /v1/profiles/{userId}`, `"view": "request"` (pending request, either way) | PUBLIC | `display_photo` | never | `photo_url`, `chosen_profile_avatar` |
+| `GET /v1/profiles/{userId}`, `"view": "deck"` (anyone else) | PUBLIC | `display_photo` | never | `photo_url`, `chosen_profile_avatar` |
+| `GET /v1/profile/me` | SELF | `display_photo` | never (use `GET /v1/profile/gallery`) | `photo_url`, `chosen_profile_avatar` (now `avatar_key`) |
+
+A blocked pair still gets `404 not_found` before any photo is read.
+
+### GET /v1/profile/me: photo fields
+
+The owner always gets their own ready main photo clear (SELF tier), even while
+the avatar is active (row 9). The settings are returned so the app can draw its
+own Menu and preview without a second call; when `avatar_active` is true the app
+shows the avatar on its own surfaces itself.
+
+```
+200 {
+  "user_id": "...", "first_name": "...", "...": "...",
+  "display_photo": { "kind": "photo", "photo_id": "11111111-...", "blurred": false,
+                     "urls": { "thumb": ".../MainProfilePic/11111111-.../clear_thumb.webp?...",
+                               "card": "...", "full": "..." },
+                     "expires_at": "2026-12-13T14:45:00Z" },
+  "public_photos_visible": false,
+  "friends_photos_visible": true,
+  "avatar_key": "male3",
+  "avatar_active": false
+}
+```
+
+No photo and the avatar active: `"display_photo": { "kind": "avatar", "avatar_key": "male3" }`.
+No photo and no active avatar: `{ "kind": "default" }`. `selfie_key` and
+`profile_image_keys` are still returned to the owner only (the app's own
+upload bookkeeping); no other user's response contains them.
+
+### GET /v1/friends
+
+```
+200 { "friends": [
+  { "user_id": "...", "first_name": "...", "photos_shared_by_me": true,
+    "display_photo": { "kind": "photo", "photo_id": "...", "blurred": false,
+                       "urls": { "thumb": "...", "card": "...", "full": "..." },
+                       "expires_at": "2026-12-13T14:45:00Z" } },
+  { "user_id": "...", "first_name": "...", "photos_shared_by_me": false,
+    "display_photo": { "kind": "photo", "photo_id": "...", "blurred": true,
+                       "urls": { "thumb": ".../blur_thumb.webp?...", "card": ".../blur_card.webp?..." },
+                       "expires_at": "2026-12-13T14:45:00Z" } },
+  { "user_id": "...", "first_name": "...", "photos_shared_by_me": false,
+    "display_photo": { "kind": "avatar", "avatar_key": "female2" } }
+] }
+```
+
+A friend gets a clear photo when the owner has friends-visible or public on, or
+has granted this friend (rows 6-8); otherwise blurred (row 5).
+
+### GET /v1/profiles/{userId}
+
+```
+view "full"    friend, owner shares with friends (row 6)
+{ "view": "full", "user_id": "...", "first_name": "...", "phone_number": "...", "siblings": [ ... ],
+  "display_photo": { "kind": "photo", "blurred": false, "urls": { "thumb": "...", "card": "...", "full": "..." }, "...": "..." },
+  "gallery": [ { "kind": "photo", "photo_id": "...", "is_main": true, "blurred": false, "urls": { "...": "..." }, "expires_at": "..." },
+               { "kind": "photo", "photo_id": "...", "is_main": false, "blurred": false, "urls": { "...": "..." }, "expires_at": "..." } ] }
+
+view "full"    friend, owner shares with nobody (row 5): blurred and no "gallery" key
+{ "view": "full", "...": "...", "display_photo": { "kind": "photo", "blurred": true, "urls": { "thumb": ".../blur_thumb.webp?...", "card": ".../blur_card.webp?..." }, "...": "..." } }
+
+view "request" pending request, owner photos public (row 4): clear, never a gallery
+{ "view": "request", "...": "...", "display_photo": { "kind": "photo", "blurred": false, "urls": { "...": "..." } } }
+
+view "request" or "deck", photos not public (row 3): blurred
+{ "view": "deck", "user_id": "...", "...": "...", "display_photo": { "kind": "photo", "blurred": true, "urls": { "thumb": "...", "card": "..." } } }
+
+any view, avatar active (row 1) / no photo (row 2)
+{ "display_photo": { "kind": "avatar", "avatar_key": "female2" } }      { "display_photo": { "kind": "default" } }
+```
+
+### Contract test
+
+`infrastructure/src/tests/contract/test_photo_privacy_contract.py` drives the
+real handlers and the real resolver for friends, the three profile views, the
+username lookup, bookmarks and blocks over all 32 combinations of the owner's
+toggles (public, friends, avatar active, grant, has a photo). Whenever the viewer
+is not entitled to a clear photo, the response body must contain none of
+`ProfileImages/`, `Incoming/`, `Selfie/` or `clear_`, and no `gallery` key. A
+leak fails the build.

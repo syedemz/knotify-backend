@@ -70,7 +70,15 @@ from typing import Any
 
 import psycopg2.errors
 import knotify_db
-from knotify_obs import block_filter, chat_room_id, init_logger, is_blocked, require_profile_complete, with_edge_secret
+from knotify_obs import (
+    block_filter,
+    chat_room_id,
+    init_logger,
+    is_blocked,
+    photo_visibility,
+    require_profile_complete,
+    with_edge_secret,
+)
 
 # ---------------------------------------------------------------------------
 # Module-level singletons (cold-start optimization)
@@ -125,10 +133,10 @@ def _get_dynamo():
 # ---------------------------------------------------------------------------
 
 _DECK_VIEW_COLS = (
-    "u.user_id, u.first_name, u.last_name, u.sex, u.age, u.photo_url, "
+    "u.user_id, u.first_name, u.last_name, u.sex, u.age, "
     "u.username, u.job_title, u.current_residence_city, "
     "u.current_residence_country, u.resident_country_code, "
-    "u.chosen_profile_avatar, u.profile_complete_verified"
+    "u.profile_complete_verified"
 )
 
 # ---------------------------------------------------------------------------
@@ -140,10 +148,10 @@ _DECK_VIEW_COLS = (
 # The UNION deduplicates (a user can appear in only one ordering).
 _SELECT_FRIENDS_SQL = (
     "WITH friends_as_a AS ("
-    "  SELECT u.user_id, u.first_name, u.last_name, u.sex, u.age, u.photo_url, "
+    "  SELECT u.user_id, u.first_name, u.last_name, u.sex, u.age, "
     "         u.username, u.job_title, u.current_residence_city, "
     "         u.current_residence_country, u.resident_country_code, "
-    "         u.chosen_profile_avatar, u.profile_complete_verified, "
+    "         u.profile_complete_verified, "
     "         EXISTS (SELECT 1 FROM photo_access_grants g "
     "                 WHERE g.owner_id = %s::uuid AND g.viewer_id = u.user_id) "
     "           AS photos_shared_by_me "
@@ -154,10 +162,10 @@ _SELECT_FRIENDS_SQL = (
     "    AND u.deleted_at IS NULL"
     "),"
     " friends_as_b AS ("
-    "  SELECT u.user_id, u.first_name, u.last_name, u.sex, u.age, u.photo_url, "
+    "  SELECT u.user_id, u.first_name, u.last_name, u.sex, u.age, "
     "         u.username, u.job_title, u.current_residence_city, "
     "         u.current_residence_country, u.resident_country_code, "
-    "         u.chosen_profile_avatar, u.profile_complete_verified, "
+    "         u.profile_complete_verified, "
     "         EXISTS (SELECT 1 FROM photo_access_grants g "
     "                 WHERE g.owner_id = %s::uuid AND g.viewer_id = u.user_id) "
     "           AS photos_shared_by_me "
@@ -767,13 +775,18 @@ def _handle_get_friends(event: dict, user_id: str, user_sex: str) -> dict:
                 cur.execute(sql, params)
                 rows = cur.fetchall()
                 description = cur.description
+                # Story 16.F2.8: display_photo at FRIEND tier (friends only; the
+                # resolver reads live rows and never returns a gallery here).
+                friends = [_row_to_dict(row, description) for row in rows]
+                photo_visibility.attach_display_photos(
+                    cur, friends, user_id, photo_visibility.Tier.FRIEND
+                )
     except Exception:
         conn.close()
         global _conn
         _conn = None
         raise
 
-    friends = [_row_to_dict(row, description) for row in rows]
     return _json_response(200, {"friends": friends})
 
 

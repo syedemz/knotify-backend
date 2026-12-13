@@ -19,6 +19,7 @@ from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import pytest
+from knotify_obs import photo_visibility
 
 _HANDLER_DIR = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -111,13 +112,32 @@ class _FakeCursor:
         return self._result
 
 
+_FRIEND_FRAGMENT = {
+    "display_photo": {"kind": "photo", "photo_id": "p1", "blurred": False, "urls": {"card": "c"}},
+    "gallery": [{"photo_id": "p1", "urls": {"card": "c"}}],
+}
+_PUBLIC_FRAGMENT = {
+    "display_photo": {"kind": "photo", "photo_id": "p1", "blurred": True, "urls": {"card": "b"}},
+}
+RESOLVER_CALLS: list = []
+
+
+def _fake_resolver(cur, owner_ids, viewer_id, tier, **kw):
+    """Stands in for the F2.6 resolver; the tier it receives is what is tested."""
+    RESOLVER_CALLS.append((list(owner_ids), viewer_id, tier))
+    fragment = _FRIEND_FRAGMENT if tier == photo_visibility.Tier.FRIEND else _PUBLIC_FRAGMENT
+    return {oid: dict(fragment) for oid in owner_ids}
+
+
 def _get(relationship, user_exists=True):
+    RESOLVER_CALLS.clear()
     mod = _import_handler()
     cur = _FakeCursor(relationship, user_exists)
     conn = MagicMock()
     conn.cursor.return_value = cur
     with (
         patch.object(mod, "_get_conn", return_value=conn),
+        patch.object(photo_visibility, "resolve_display_photos", side_effect=_fake_resolver),
         patch.dict(os.environ, _ENV),
     ):
         response = mod.handler(_event(), None)
@@ -202,10 +222,10 @@ class TestStrangerView:
         assert response["statusCode"] == 200
         assert body["view"] == "deck"
         assert set(body) == {
-            "user_id", "age", "chosen_profile_avatar", "current_residence_city",
+            "user_id", "age", "current_residence_city",
             "current_residence_country", "first_name", "last_name", "job_title",
-            "photo_url", "profile_complete_verified", "resident_country_code",
-            "sex", "username", "view",
+            "profile_complete_verified", "resident_country_code",
+            "sex", "username", "view", "display_photo",
         }
         assert not any("FROM siblings" in s for s in cur.executed)
 
@@ -223,3 +243,33 @@ class TestNotFound:
 
         assert response["statusCode"] == 404
         assert json.loads(response["body"]) == {"error": "not_found"}
+
+
+class TestPhotoTiers:
+    """Story 16.F2.8 - the server picks the tier from the relationship."""
+
+    def test_given_friends_then_friend_tier_display_photo_and_gallery(self):
+        response, _ = _get(_FRIENDS)
+
+        body = json.loads(response["body"])
+        assert RESOLVER_CALLS == [([_TARGET], _CALLER, photo_visibility.Tier.FRIEND)]
+        assert body["display_photo"] == _FRIEND_FRAGMENT["display_photo"]
+        assert body["gallery"] == _FRIEND_FRAGMENT["gallery"]
+        assert "photo_url" not in body and "chosen_profile_avatar" not in body
+
+    @pytest.mark.parametrize("flags,view", [(_PENDING, "request"), (_STRANGER, "deck")])
+    def test_given_request_or_deck_then_public_tier_and_never_a_gallery(self, flags, view):
+        response, _ = _get(flags)
+
+        body = json.loads(response["body"])
+        assert body["view"] == view
+        # the fake row carries the placeholder "v_user_id" as the row's user_id
+        assert RESOLVER_CALLS == [(["v_user_id"], _CALLER, photo_visibility.Tier.PUBLIC)]
+        assert body["display_photo"]["blurred"] is True
+        assert "gallery" not in body
+        assert "photo_url" not in body and "chosen_profile_avatar" not in body
+
+    def test_given_blocked_then_resolver_never_called(self):
+        _get((True, False, False))
+
+        assert RESOLVER_CALLS == []

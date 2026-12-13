@@ -33,10 +33,11 @@ Design notes:
          set custom:profile_complete = "true" on the Cognito user. Best-effort: on any
          transient failure, log a structured warning and return 200 to the client.
          (See story 7.0b eventual-consistency footnote.)
-  - deck_view fields (for GET /v1/profiles): user_id, age, chosen_profile_avatar,
+  - deck_view fields (for GET /v1/profiles): user_id, age,
     current_residence_city, current_residence_country, first_name, job_title,
-    last_name, photo_url, profile_complete_verified, resident_country_code, sex,
-    username. Does NOT include email, phone_number, or family fields.
+    last_name, profile_complete_verified, resident_country_code, sex,
+    username, plus `display_photo` (story 16.F2.8; photo_url and
+    chosen_profile_avatar are no longer returned). Does NOT include email, phone_number, or family fields.
   - Story 15.F8.2: PATCH also accepts selfie_key and profile_image_keys.
       Validation order:
         1. Prefix ownership check (pure, no I/O):
@@ -302,13 +303,11 @@ VALUES (%s::uuid, %s, %s, %s, %s, %s, clock_timestamp())
 _DECK_VIEW_FIELDS = frozenset({
     "user_id",
     "age",
-    "chosen_profile_avatar",
     "current_residence_city",
     "current_residence_country",
     "first_name",
     "job_title",
     "last_name",
-    "photo_url",
     "profile_complete_verified",
     "resident_country_code",
     "sex",
@@ -320,8 +319,9 @@ _DECK_VIEW_FIELDS = frozenset({
 _SELECT_OWN_PROFILE_SQL = """
 SELECT
     user_id, first_name, last_name, sex, birthday, religion, subsect,
-    username, profile_complete_verified, job_title, photo_url,
-    chosen_profile_avatar, current_residence_city, current_residence_country,
+    username, profile_complete_verified, job_title,
+    chosen_profile_avatar, public_photos_visible, friends_photos_visible,
+    avatar_active, current_residence_city, current_residence_country,
     resident_country_code, district, education_level, employer_name,
     employment_type, family_residence_address, father_retired, fathers_job,
     fathers_name, graduation_year, has_children, higher_secondary,
@@ -361,9 +361,9 @@ FOR UPDATE
 # SQL for deck-view lookup by user_id
 _SELECT_DECK_BY_ID_SQL = """
 SELECT
-    user_id, first_name, last_name, sex, age, chosen_profile_avatar,
-    current_residence_city, current_residence_country, job_title, last_name,
-    photo_url, profile_complete_verified, resident_country_code, username
+    user_id, first_name, last_name, sex, age,
+    current_residence_city, current_residence_country, job_title,
+    profile_complete_verified, resident_country_code, username
 FROM users
 WHERE user_id = %s::uuid
   AND deleted_at IS NULL
@@ -376,8 +376,8 @@ WHERE user_id = %s::uuid
 # deleted_at, preference_vector and the deck-filter columns are never selected).
 _FULL_VIEW_COLUMNS = (
     "user_id, first_name, last_name, sex, birthday, religion, subsect, "
-    "username, profile_complete_verified, job_title, photo_url, "
-    "chosen_profile_avatar, current_residence_city, current_residence_country, "
+    "username, profile_complete_verified, job_title, "
+    "current_residence_city, current_residence_country, "
     "resident_country_code, district, education_level, employer_name, "
     "employment_type, family_residence_address, father_retired, fathers_job, "
     "fathers_name, graduation_year, has_children, higher_secondary, "
@@ -1070,6 +1070,14 @@ def _handle_get_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
                     return _json_response(404, {"error": "not_found"})
                 profile = _row_to_dict(row, cur.description)
                 profile["siblings"] = _fetch_siblings(cur, user_id)
+                # Story 16.F2.8: own photo at SELF tier (always clear) plus the
+                # settings the app needs for its own Menu. `photo_url` (legacy
+                # raw key) is gone; the avatar column is returned as avatar_key.
+                profile.pop("photo_url", None)
+                profile["avatar_key"] = profile.pop("chosen_profile_avatar", None)
+                photo_visibility.attach_display_photos(
+                    cur, [profile], user_id, photo_visibility.Tier.SELF
+                )
     except Exception:
         conn.close()
         global _conn
@@ -1390,6 +1398,20 @@ def _handle_get_profiles_by_id(event: dict, user_id: str, user_sex: str) -> dict
                 else:
                     profile["siblings"] = _fetch_siblings(cur, target_user_id)
                 profile["view"] = view
+                # Story 16.F2.8: "full" (friend) resolves at FRIEND tier and may
+                # carry `gallery`; "request" and "deck" resolve at PUBLIC tier and
+                # never carry a gallery.
+                if view == "full":
+                    fragment = photo_visibility.resolve_display_photos(
+                        cur, [target_user_id], user_id, photo_visibility.Tier.FRIEND
+                    ).get(target_user_id)
+                    profile.update(
+                        fragment or {"display_photo": dict(photo_visibility.DEFAULT_DISPLAY_PHOTO)}
+                    )
+                else:
+                    photo_visibility.attach_display_photos(
+                        cur, [profile], user_id, photo_visibility.Tier.PUBLIC
+                    )
     except Exception:
         conn.close()
         global _conn

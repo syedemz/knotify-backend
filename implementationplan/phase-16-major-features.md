@@ -1,6 +1,6 @@
 phase: 16
 title: Major features — Google sign-in, real photos with blur/avatar privacy, ID documents, email sender, news, reels
-last_updated: 2026-12-13 (16.F2.7 display_photo on deck, search, bookmarks, blocks, username lookup, notifications (actor_display_photo, tier per actor in one batch), deck always joins live users, CloudFront signing env + secret read on match/bookmarks/blocks/notifications/friends/profile, resolver overhead 26 ms p95 for a 20-card deck with real RSA signing (mocked DB), live p95 check pending group A merge; 16.F2.6 single visibility resolver `knotify_obs/photo_visibility.py` + cached CloudFront signer shipped, 99 resolver tests incl. hand-written exhaustive table; 16.F2.5 per-friend photo access shipped: PUT/DELETE /v1/friends/{userId}/photo-access, photos_shared_by_me on GET /v1/friends, grants removed with the friendship on unfriend, block and account deletion; 16.F2.4 photo-settings endpoint + legacy profile_image_keys import via the async processor shipped (migration 0028); 16.F2.3 photo gallery endpoints + async processing shipped, live checks gated until group A merge; 16.F2.2 image layer, photo_variants and bucket hardening shipped; 16.F2.1 schema migration 0026 shipped; created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
+last_updated: 2026-12-13 (16.F2.8 display_photo on friends (FRIEND), profile by id (full FRIEND + gallery, request/deck PUBLIC) and profile/me (SELF + photo settings), photo_url/chosen_profile_avatar removed, one-off migrate_legacy_photos.py (dry-run default, --apply; run after group A merge), contract test over 7 endpoints x 32 toggle states, docs updated; 16.F2.7 display_photo on deck, search, bookmarks, blocks, username lookup, notifications (actor_display_photo, tier per actor in one batch), deck always joins live users, CloudFront signing env + secret read on match/bookmarks/blocks/notifications/friends/profile, resolver overhead 26 ms p95 for a 20-card deck with real RSA signing (mocked DB), live p95 check pending group A merge; 16.F2.6 single visibility resolver `knotify_obs/photo_visibility.py` + cached CloudFront signer shipped, 99 resolver tests incl. hand-written exhaustive table; 16.F2.5 per-friend photo access shipped: PUT/DELETE /v1/friends/{userId}/photo-access, photos_shared_by_me on GET /v1/friends, grants removed with the friendship on unfriend, block and account deletion; 16.F2.4 photo-settings endpoint + legacy profile_image_keys import via the async processor shipped (migration 0028); 16.F2.3 photo gallery endpoints + async processing shipped, live checks gated until group A merge; 16.F2.2 image layer, photo_variants and bucket hardening shipped; 16.F2.1 schema migration 0026 shipped; created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
 
 context_summary: |
   Phase 16 is the backend counterpart to `knotify-frontend` phase 18. Source of
@@ -416,7 +416,7 @@ stories:
   - id: 16.F2.8
     title: Apply the resolver to friends and profile views
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 252
     depends_on: [16.F2.7]
     acceptance_criteria:
@@ -426,7 +426,7 @@ stories:
       - Two existing test users' old JPEG uploads are run through the same processing (WebP variants and blur) by a one-off script, and the old JPEG files and their versions are deleted. Alternatively they are removed, with the owner's approval. Selfies are left as they are.
       - A contract test scans every endpoint's JSON for `ProfileImages/`, `Incoming/`, `Selfie/` or `clear_` strings when the viewer is not entitled, and fails if one appears.
       - `docs/architecture/api-phase-16.md` documents the gallery, photo-settings and photo-access endpoints and the `display_photo` / `gallery` shapes, with an example for each visibility case.
-    notes: ""
+    notes: "Shipped 2026-12-13. GET /v1/profile/me also returns public_photos_visible, friends_photos_visible, avatar_key (the avatar column), avatar_active; photo_url and chosen_profile_avatar are no longer returned by friends, profile by id or profile/me. Legacy migration: infrastructure/src/scripts/migrate_legacy_photos.py, --step import (reuses legacy_photo_import; dry run unless --apply) then --step purge (deletes every version and delete marker of each legacy JPEG whose row is ready, because the processor's own delete leaves a noncurrent version on a versioned bucket). It needs the deployed processor, so it is NOT run yet: post-merge step in context.md Active blockers. Selfies untouched. Contract test: infrastructure/src/tests/contract/test_photo_privacy_contract.py (friends, 3 profile views, username, bookmarks, blocks; deck/search and notifications are scanned in their own F2.7 tests)."
 
   # ─── F3: IDENTITY DOCUMENTS ───────────────────────────────────────────────
 
