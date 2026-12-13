@@ -14,6 +14,7 @@ What it does:
   2. Reads the union of layer manifests from
        src-root/layers/observability/layer_manifest.txt
        src-root/layers/db/layer_manifest.txt
+       src-root/layers/image/layer_manifest.txt
      to determine which distribution names are already present at Lambda
      runtime via the attached layers.
   3. If src-root/functions/<func>/requirements.txt exists, strips any
@@ -218,6 +219,7 @@ def build(
     for manifest_path in [
         src_root / "layers" / "observability" / "layer_manifest.txt",
         src_root / "layers" / "db" / "layer_manifest.txt",
+        src_root / "layers" / "image" / "layer_manifest.txt",
     ]:
         loaded = _load_manifest(manifest_path)
         if loaded:

@@ -261,47 +261,83 @@ run "female_bucket_lifecycle_staging_expires_1_day" {
 }
 
 # ---------------------------------------------------------------------------
-# T11: Male bucket lifecycle — intelligent-tiering rule transitions user-hash
-# prefix objects to STANDARD_IA after 30 days.
-# transition is a set type — iterate with for expression.
+# T11: Male bucket lifecycle (story 16.F2.2).
+# Incoming/ is a top-level prefix because lifecycle filters cannot match a
+# middle path segment. Noncurrent expiry makes "removed from S3" true within a
+# day despite versioning. The 30-day STANDARD_IA transition is gone.
 # ---------------------------------------------------------------------------
-run "male_bucket_lifecycle_intelligent_tiering_30_days" {
+run "male_bucket_lifecycle_incoming_and_noncurrent_expire_in_1_day_without_tiering" {
   command = plan
 
   assert {
     condition = (
       length([
         for rule in aws_s3_bucket_lifecycle_configuration.male.rule :
-        rule if rule.id == "intelligent-tiering" &&
-        length([
-          for t in rule.transition :
-          t if t.days == 30 && t.storage_class == "STANDARD_IA"
-        ]) > 0
+        rule if rule.id == "expire-incoming" && rule.status == "Enabled" &&
+        length([for exp in rule.expiration : exp if exp.days == 1]) > 0 &&
+        length([for f in rule.filter : f if f.prefix == "Incoming/"]) > 0
       ]) == 1
     )
-    error_message = "Male bucket must have an 'intelligent-tiering' lifecycle rule transitioning to STANDARD_IA after 30 days"
+    error_message = "male bucket must expire top-level Incoming/ objects after 1 day"
+  }
+
+  assert {
+    condition = (
+      length([
+        for rule in aws_s3_bucket_lifecycle_configuration.male.rule :
+        rule if rule.id == "expire-noncurrent" && rule.status == "Enabled" &&
+        length([for n in rule.noncurrent_version_expiration : n if n.noncurrent_days == 1]) > 0
+      ]) == 1
+    )
+    error_message = "male bucket must expire noncurrent versions after 1 day"
+  }
+
+  assert {
+    condition = (
+      length(flatten([
+        for rule in aws_s3_bucket_lifecycle_configuration.male.rule : [for t in rule.transition : t]
+      ])) == 0
+    )
+    error_message = "male bucket must not transition objects to another storage class"
   }
 }
 
 # ---------------------------------------------------------------------------
-# T12: Female bucket lifecycle — intelligent-tiering rule transitions user-hash
-# prefix objects to STANDARD_IA after 30 days.
+# T12: Female bucket lifecycle (story 16.F2.2) � same rules as the male bucket.
 # ---------------------------------------------------------------------------
-run "female_bucket_lifecycle_intelligent_tiering_30_days" {
+run "female_bucket_lifecycle_incoming_and_noncurrent_expire_in_1_day_without_tiering" {
   command = plan
 
   assert {
     condition = (
       length([
         for rule in aws_s3_bucket_lifecycle_configuration.female.rule :
-        rule if rule.id == "intelligent-tiering" &&
-        length([
-          for t in rule.transition :
-          t if t.days == 30 && t.storage_class == "STANDARD_IA"
-        ]) > 0
+        rule if rule.id == "expire-incoming" && rule.status == "Enabled" &&
+        length([for exp in rule.expiration : exp if exp.days == 1]) > 0 &&
+        length([for f in rule.filter : f if f.prefix == "Incoming/"]) > 0
       ]) == 1
     )
-    error_message = "Female bucket must have an 'intelligent-tiering' lifecycle rule transitioning to STANDARD_IA after 30 days"
+    error_message = "female bucket must expire top-level Incoming/ objects after 1 day"
+  }
+
+  assert {
+    condition = (
+      length([
+        for rule in aws_s3_bucket_lifecycle_configuration.female.rule :
+        rule if rule.id == "expire-noncurrent" && rule.status == "Enabled" &&
+        length([for n in rule.noncurrent_version_expiration : n if n.noncurrent_days == 1]) > 0
+      ]) == 1
+    )
+    error_message = "female bucket must expire noncurrent versions after 1 day"
+  }
+
+  assert {
+    condition = (
+      length(flatten([
+        for rule in aws_s3_bucket_lifecycle_configuration.female.rule : [for t in rule.transition : t]
+      ])) == 0
+    )
+    error_message = "female bucket must not transition objects to another storage class"
   }
 }
 

@@ -175,6 +175,13 @@ module "db_layer" {
   zip_path    = "${path.module}/../../../build/knotify-db-layer.zip"
 }
 
+module "image_layer" {
+  source = "../../modules/layers/image"
+
+  environment = var.environment
+  zip_path    = "${path.module}/../../../build/knotify-image-layer.zip"
+}
+
 # ---------------------------------------------------------------------------
 # IAM roles — story 3.4
 #

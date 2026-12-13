@@ -93,21 +93,43 @@ resource "aws_s3_bucket_lifecycle_configuration" "male" {
     }
   }
 
-  # intelligent-tiering: transition user-hash-prefixed objects to STANDARD_IA
-  # after 30 days.  Profile photos are written once and read infrequently
-  # (only when another user views the profile); STANDARD_IA halves storage
-  # cost for objects older than 30 days with no retrieval-latency penalty.
+  # expire-incoming: raw uploads land under Incoming/ and are deleted by the
+  # photo processor once variants exist. Anything left behind (failed or
+  # abandoned uploads) expires after 1 day. Incoming/ is a top-level prefix
+  # because S3 lifecycle filters match only the start of a key, never a middle
+  # path segment such as <hash>/Incoming/.
   rule {
-    id     = "intelligent-tiering"
+    id     = "expire-incoming"
+    status = "Enabled"
+
+    filter {
+      prefix = "Incoming/"
+    }
+
+    expiration {
+      days = 1
+    }
+  }
+
+  # expire-noncurrent: versioning keeps the old version after a delete or an
+  # overwrite, so "removed from S3" is only true once the noncurrent version is
+  # gone. Expired delete markers are cleaned up for the same reason.
+  # No STANDARD_IA transition: the files are small and read often, and IA
+  # charges per-request retrieval plus a 128 KB minimum billable size.
+  rule {
+    id     = "expire-noncurrent"
     status = "Enabled"
 
     filter {
       prefix = ""
     }
 
-    transition {
-      days          = 30
-      storage_class = "STANDARD_IA"
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+
+    expiration {
+      expired_object_delete_marker = true
     }
   }
 }
@@ -169,17 +191,35 @@ resource "aws_s3_bucket_lifecycle_configuration" "female" {
     }
   }
 
+  # Same rules as the male bucket (see expire-incoming / expire-noncurrent above).
   rule {
-    id     = "intelligent-tiering"
+    id     = "expire-incoming"
+    status = "Enabled"
+
+    filter {
+      prefix = "Incoming/"
+    }
+
+    expiration {
+      days = 1
+    }
+  }
+
+  # See the male bucket for why each rule exists.
+  rule {
+    id     = "expire-noncurrent"
     status = "Enabled"
 
     filter {
       prefix = ""
     }
 
-    transition {
-      days          = 30
-      storage_class = "STANDARD_IA"
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+
+    expiration {
+      expired_object_delete_marker = true
     }
   }
 }

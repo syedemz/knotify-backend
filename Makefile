@@ -45,6 +45,7 @@ MIGRATIONS_DIR := $(ROOT)/infrastructure/db/migrations
 # Layer build scripts
 OBS_BUILD_SH  := $(SRC_ROOT)/layers/observability/build.sh
 DB_BUILD_SH   := $(SRC_ROOT)/layers/db/build.sh
+IMAGE_BUILD_SH := $(SRC_ROOT)/layers/image/build.sh
 
 # ---------------------------------------------------------------------------
 # make package FUNC=<name>
@@ -56,6 +57,7 @@ DB_BUILD_SH   := $(SRC_ROOT)/layers/db/build.sh
 #   2. Reads the union of layer manifests from:
 #        src/layers/observability/layer_manifest.txt
 #        src/layers/db/layer_manifest.txt
+#        src/layers/image/layer_manifest.txt
 #      to determine which distribution names are already present at Lambda
 #      runtime via the attached layers.
 #   3. If a requirements.txt exists, strips layer-provided packages and
@@ -97,10 +99,13 @@ package-all:
 	bash "$(OBS_BUILD_SH)"
 	@echo "[package-all] Building db layer ..."
 	bash "$(DB_BUILD_SH)"
+	@echo "[package-all] Building image layer ..."
+	bash "$(IMAGE_BUILD_SH)"
 	@echo "[package-all] Copying layer zips to build/ ..."
 	mkdir -p "$(BUILD_DIR)"
 	cp "$(SRC_ROOT)/layers/observability/knotify-observability-layer.zip" "$(BUILD_DIR)/"
 	cp "$(SRC_ROOT)/layers/db/knotify-db-layer.zip" "$(BUILD_DIR)/"
+	cp "$(SRC_ROOT)/layers/image/knotify-image-layer.zip" "$(BUILD_DIR)/"
 	@echo "[package-all] Building cognito_post_confirmation function ..."
 	$(MAKE) package FUNC=cognito_post_confirmation
 	@echo "[package-all] Building cognito_pre_token_generation function ..."
