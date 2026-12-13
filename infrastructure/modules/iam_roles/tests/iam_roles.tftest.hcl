@@ -2330,6 +2330,24 @@ run "photos_writer_can_only_invoke_its_own_function" {
   }
 }
 
+run "aurora_writer_can_invoke_only_the_photos_function_for_the_legacy_import" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.aurora_writer_invoke_photos.statement) == 1
+      && one(data.aws_iam_policy_document.aurora_writer_invoke_photos.statement).actions == toset(["lambda:InvokeFunction"])
+      && one(data.aws_iam_policy_document.aurora_writer_invoke_photos.statement).resources == toset(["arn:aws:lambda:eu-central-1:123456789012:function:knotify-photos-test"])
+    )
+    error_message = "aurora_writer may invoke only the knotify-photos-test function (story 16.F2.4)"
+  }
+}
+
 run "role_arns_output_contains_photos_writer" {
   command = plan
 

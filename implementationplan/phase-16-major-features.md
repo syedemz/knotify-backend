@@ -1,6 +1,6 @@
 phase: 16
 title: Major features — Google sign-in, real photos with blur/avatar privacy, ID documents, email sender, news, reels
-last_updated: 2026-12-13 (16.F2.3 photo gallery endpoints + async processing shipped, live checks gated until group A merge; 16.F2.2 image layer, photo_variants and bucket hardening shipped; 16.F2.1 schema migration 0026 shipped; created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
+last_updated: 2026-12-13 (16.F2.4 photo-settings endpoint + legacy profile_image_keys import via the async processor shipped (migration 0028); 16.F2.3 photo gallery endpoints + async processing shipped, live checks gated until group A merge; 16.F2.2 image layer, photo_variants and bucket hardening shipped; 16.F2.1 schema migration 0026 shipped; created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
 
 context_summary: |
   Phase 16 is the backend counterpart to `knotify-frontend` phase 18. Source of
@@ -350,7 +350,7 @@ stories:
   - id: 16.F2.4
     title: Photo privacy settings endpoint
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 248
     depends_on: [16.F2.3]
     acceptance_criteria:
@@ -362,7 +362,7 @@ stories:
       - `PATCH /v1/profile/me` no longer accepts `chosen_profile_avatar` or `photo_url` (ignored, not rejected).
       - Legacy compatibility until F7.3 — when `PATCH /v1/profile/me` receives `profile_image_keys` (released app), each key is validated as today and run through the F2.2 pipeline into `user_photos` (WebP variants and blur; the first becomes main), and the JPEG originals are deleted. Repeating the same keys changes nothing. The import runs in the background through the same asynchronous processor (6 photos could exceed the 30 s request limit); PATCH itself returns at once.
       - Table-driven tests cover every transition, including turning the avatar off with and without photos.
-    notes: ""
+    notes: "Shipped in the knotify-photos Lambda (settings rules in photo_settings.py, one transaction under the users-row lock). Legacy import: migration 0028 adds user_photos.legacy_key (unique per user) so repeated keys are skipped after the JPEG is deleted; the profile Lambda inserts the processing rows and invokes knotify-photos asynchronously (process_photo with source_key, prefer_main for the first key). Live check after the group A merge: PATCH /v1/profile/me with 3 uploaded legacy keys, then GET /v1/profile/gallery."
 
   - id: 16.F2.5
     title: Per-friend photo access

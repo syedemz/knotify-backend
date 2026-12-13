@@ -9,10 +9,11 @@ terraform {
 }
 
 # ---------------------------------------------------------------------------
-# knotify-photos — profile photo gallery (story 16.F2.3)
+# knotify-photos — profile photo gallery (story 16.F2.3) and privacy settings
+# (story 16.F2.4)
 #
-# One Lambda serves the seven /v1/profile/gallery routes AND runs the photo
-# processing: `complete` invokes the function again with InvocationType=Event,
+# One Lambda serves the seven /v1/profile/gallery routes, the two
+# /v1/profile/photo-settings routes AND runs the photo processing: `complete` invokes the function again with InvocationType=Event,
 # because an HTTP API request is cut off after 30 s while processing may take
 # up to 50 s. The function is therefore sized for processing (2048 MB, 60 s).
 # ---------------------------------------------------------------------------
@@ -28,6 +29,11 @@ locals {
     "GET /v1/profile/gallery/{photoId}",
     "DELETE /v1/profile/gallery/{photoId}",
     "PUT /v1/profile/gallery/{photoId}/main",
+  ]
+
+  settings_routes = [
+    "GET /v1/profile/photo-settings",
+    "PATCH /v1/profile/photo-settings",
   ]
 }
 
@@ -64,7 +70,7 @@ resource "aws_apigatewayv2_integration" "photos" {
 }
 
 resource "aws_apigatewayv2_route" "gallery" {
-  for_each = toset(local.routes)
+  for_each = toset(concat(local.routes, local.settings_routes))
 
   api_id             = var.api_id
   route_key          = each.value
@@ -80,6 +86,15 @@ resource "aws_lambda_permission" "api_gateway" {
   qualifier     = "live"
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${var.api_execution_arn}/*/*/v1/profile/gallery*"
+}
+
+resource "aws_lambda_permission" "api_gateway_settings" {
+  statement_id  = "AllowPhotosSettingsAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.lambda.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${var.api_execution_arn}/*/*/v1/profile/photo-settings"
 }
 
 # ---------------------------------------------------------------------------

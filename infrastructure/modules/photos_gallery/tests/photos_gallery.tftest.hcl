@@ -32,16 +32,24 @@ run "function_is_sized_for_processing" {
   }
 }
 
-run "all_seven_gallery_routes_are_jwt_protected" {
+run "all_gallery_and_settings_routes_are_jwt_protected" {
   command = plan
 
   assert {
-    condition     = length(aws_apigatewayv2_route.gallery) == 7
-    error_message = "seven gallery routes expected"
+    condition     = length(aws_apigatewayv2_route.gallery) == 9
+    error_message = "seven gallery routes and two photo-settings routes expected"
   }
   assert {
     condition     = alltrue([for r in aws_apigatewayv2_route.gallery : r.authorization_type == "JWT"])
-    error_message = "every gallery route must use the JWT authorizer"
+    error_message = "every route must use the JWT authorizer"
+  }
+  assert {
+    condition     = contains(output.route_keys, "GET /v1/profile/photo-settings") && contains(output.route_keys, "PATCH /v1/profile/photo-settings")
+    error_message = "photo-settings GET and PATCH routes must exist (story 16.F2.4)"
+  }
+  assert {
+    condition     = endswith(aws_lambda_permission.api_gateway_settings.source_arn, "/v1/profile/photo-settings")
+    error_message = "API Gateway may invoke the function for the photo-settings path only"
   }
   assert {
     condition     = contains(output.route_keys, "PUT /v1/profile/gallery/{photoId}/main") && contains(output.route_keys, "POST /v1/profile/gallery/{photoId}/complete")

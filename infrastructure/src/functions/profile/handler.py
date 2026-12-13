@@ -49,6 +49,11 @@ Design notes:
       Keys are stored as raw S3 object keys — NOT URLs. The gallery read endpoint
       (future phase) is responsible for generating signed CloudFront URLs on read.
 
+Story 16.F2.4: PATCH no longer accepts chosen_profile_avatar or photo_url (they
+  are ignored; the avatar lives behind /v1/profile/photo-settings). Legacy
+  profile_image_keys sent by the released app are still stored and, in addition,
+  imported into user_photos in the background (see legacy_photo_import.py).
+
 Dependencies (Lambda layers):
   - knotify_obs: init_logger, with_edge_secret, reference_enums
   - knotify_db:  get_connection, rls_context, encode_prefs
@@ -66,6 +71,7 @@ from typing import Any
 import boto3
 import botocore.exceptions
 import knotify_db
+import legacy_photo_import as legacy_photos
 import psycopg2.extras
 from knotify_db import encode_prefs
 from knotify_obs import init_logger, with_edge_secret
@@ -95,10 +101,14 @@ _REFRESH_LAMBDA_ARN: str = os.environ.get("REFRESH_LAMBDA_ARN", "")
 _MALE_BUCKET_NAME: str = os.environ.get("MALE_BUCKET_NAME", "")
 _FEMALE_BUCKET_NAME: str = os.environ.get("FEMALE_BUCKET_NAME", "")
 
+# Name of the knotify-photos Lambda, which turns legacy JPEG uploads into WebP.
+_PHOTOS_FUNCTION_NAME: str = os.environ.get("PHOTOS_FUNCTION_NAME", "")
+
 # Module-level connection (reused across warm invocations)
 _conn = None
 # Module-level S3 client (reused across warm invocations)
 _s3_client = None
+_lambda_client = None
 
 
 def _get_conn():
@@ -113,6 +123,14 @@ def _get_conn():
     if _conn is None or _conn.closed:
         _conn = knotify_db.get_connection(_DB_SECRET_NAME)
     return _conn
+
+
+def _get_lambda_client():
+    """Return a (possibly cached) boto3 Lambda client; patched in unit tests."""
+    global _lambda_client
+    if _lambda_client is None:
+        _lambda_client = boto3.client("lambda")
+    return _lambda_client
 
 
 def _get_s3_client():
@@ -217,10 +235,10 @@ _REQUIRED_FOR_COMPLETION = frozenset({
 # higher_secondary_passing_year, high_school_passing_year, username, age).
 # Read-only computed columns (age) are also excluded here.
 # Story 15.F8.2 adds selfie_key and profile_image_keys (editable, not immutable).
+# Story 16.F2.4 removes chosen_profile_avatar and photo_url: a PATCH that still
+# sends them has them ignored (dropped by the filter below), not rejected.
 _MUTABLE_FIELDS = frozenset({
     "phone_number",
-    "chosen_profile_avatar",
-    "photo_url",
     "current_residence_city",
     "current_residence_country",
     "resident_country_code",
@@ -719,7 +737,9 @@ def _validate_image_keys(
             return {"code": "invalid_key_ownership"}
 
     for key in profile_image_keys:
-        if not key.startswith(photos_prefix):
+        # Flat keys only: the legacy import reads and deletes the key it is given
+        # (story 16.F2.4), so it must not point into a processed photo's folder.
+        if not key.startswith(photos_prefix) or not legacy_photos.is_flat_photo_key(user_id, key):
             return {"code": "invalid_key_ownership"}
 
     return None
@@ -814,6 +834,51 @@ def _write_cognito_profile_complete(user_id: str, sex: str | None = None) -> Non
                 "note": "Aurora commit succeeded; Cognito attribute will be set on next PATCH or backfill",
             },
         )
+
+
+def _start_photo_imports(
+    user_id: str, user_sex: str, bucket: str, jobs: list[legacy_photos.ImportJob]
+) -> bool:
+    """Start the asynchronous knotify-photos processing for each imported key.
+
+    Called after the commit. Returns False when a job could not be started; the
+    rows of every job that was not started are then removed again so that a
+    repeated PATCH imports them.
+    """
+    started = 0
+    try:
+        for job in jobs:
+            _get_lambda_client().invoke(
+                FunctionName=_PHOTOS_FUNCTION_NAME,
+                InvocationType="Event",
+                Payload=json.dumps(
+                    {
+                        "action": "process_photo",
+                        "user_id": user_id,
+                        "photo_id": job.photo_id,
+                        "bucket": bucket,
+                        "source_key": job.source_key,
+                        "prefer_main": job.prefer_main,
+                    }
+                ).encode(),
+            )
+            started += 1
+    except Exception as error:
+        logger.error(
+            "photo_import_invoke_failed",
+            extra={"user_id": user_id, "started": started, "of": len(jobs), "error": str(error)},
+        )
+        global _conn
+        conn = _get_conn()
+        try:
+            with knotify_db.rls_context(conn, user_id, user_sex), conn.cursor() as cur:
+                legacy_photos.remove_rows(cur, user_id, [job.photo_id for job in jobs[started:]])
+        except Exception:
+            conn.close()
+            _conn = None
+            raise
+        return False
+    return True
 
 
 def _invoke_refresh_lambda() -> None:
@@ -1084,6 +1149,8 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
     conn = _get_conn()
     logger.info("patch_after_get_conn", extra={"user_id": user_id})
     flag_flipped = False  # tracks whether this PATCH flipped false→true
+    new_photo_keys: list[str] = []  # legacy keys not imported yet (story 16.F2.4)
+    import_jobs: list[legacy_photos.ImportJob] = []
 
     try:
         with knotify_db.rls_context(conn, user_id, user_sex):
@@ -1138,14 +1205,32 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
                         {"error": "sex_not_configured", "detail": "user sex must be Male or Female"},
                     )
 
+                # Keys that already became photos have no JPEG left to check
+                # (story 16.F2.4: repeating the same keys changes nothing).
+                with conn.cursor() as cur:
+                    imported_keys = legacy_photos.already_imported(cur, user_id, photo_keys_val)
+                new_photo_keys = list(dict.fromkeys(k for k in photo_keys_val if k not in imported_keys))
+
                 all_keys_to_check: list[str] = []
                 if selfie_key_val is not None:
                     all_keys_to_check.append(selfie_key_val)
-                all_keys_to_check.extend(photo_keys_val)
+                all_keys_to_check.extend(new_photo_keys)
 
                 missing_key = _check_image_keys_exist(all_keys_to_check, bucket)
                 if missing_key is not None:
                     return _json_response(400, {"code": "key_not_uploaded"})
+
+            # Step 2c: legacy photo import (story 16.F2.4). Creates the
+            # `processing` rows now, in this transaction; the background job is
+            # started after the commit. Over the limit → nothing is written.
+            if new_photo_keys:
+                try:
+                    with conn.cursor() as cur:
+                        import_jobs = legacy_photos.start_import(cur, user_id, new_photo_keys)
+                except legacy_photos.PhotoLimitReached:
+                    return _json_response(
+                        409, {"error": "photo_limit_reached", "max": legacy_photos.MAX_PHOTOS}
+                    )
 
             # Step 3: build the proposed post-update row (for completion check)
             proposed = {**current, **patch_data}
@@ -1203,6 +1288,9 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
         raise
     # with conn: block has committed here (rls_context commits on exit)
 
+    # Step 5b: start the background import of legacy photos (story 16.F2.4).
+    import_failed = bool(import_jobs) and not _start_photo_imports(user_id, user_sex, bucket, import_jobs)
+
     # Step 6: best-effort post-commit calls AFTER Aurora commit, only on flag flip.
     # Order: Cognito attribute write first, then refresh Lambda invoke.
     # Both are best-effort; either failure logs a warning and returns HTTP 200.
@@ -1214,6 +1302,10 @@ def _handle_patch_profile_me(event: dict, user_id: str, user_sex: str) -> dict:
         _write_cognito_profile_complete(user_id, sex=proposed_sex)
         _invoke_refresh_lambda()
 
+    if import_failed:
+        # The profile is saved; the same PATCH can simply be sent again, because
+        # the failed import left no rows behind.
+        return _json_response(503, {"error": "photo_import_unavailable"})
     return _json_response(200, updated)
 
 

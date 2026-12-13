@@ -22,12 +22,29 @@ import photo_storage as storage
 from knotify_image.photo_variants import InvalidImage, make_variants
 
 
-def process_photo(transaction, s3, bucket: str, user_id: str, photo_id: str, logger) -> str:
-    """Process one photo; returns the final status (`ready`, `failed`, `abandoned`)."""
+def process_photo(
+    transaction,
+    s3,
+    bucket: str,
+    user_id: str,
+    photo_id: str,
+    logger,
+    *,
+    source_key: str | None = None,
+    prefer_main: bool = False,
+) -> str:
+    """Process one photo; returns the final status (`ready`, `failed`, `abandoned`).
+
+    `source_key` is the original to read and delete; it defaults to the gallery
+    upload under `Incoming/`. The legacy import (story 16.F2.4) passes the flat
+    JPEG key the released app uploaded. `prefer_main` makes this photo the main
+    photo even when another one finished first (the first legacy key).
+    """
     started = time.monotonic()
     hashed_user = storage.user_hash(user_id)
+    source_key = source_key or storage.incoming_key(hashed_user, photo_id)
     try:
-        original = storage.read_incoming(s3, bucket, storage.incoming_key(hashed_user, photo_id))
+        original = storage.read_incoming(s3, bucket, source_key)
         variants = make_variants(original)
         del original
         storage.write_variants(s3, bucket, hashed_user, photo_id, variants)
@@ -40,7 +57,9 @@ def process_photo(transaction, s3, bucket: str, user_id: str, photo_id: str, log
         raise
 
     try:
-        marked_ready = _mark_ready(transaction, s3, bucket, hashed_user, user_id, photo_id)
+        marked_ready, replaced_main = _mark_ready(
+            transaction, s3, bucket, hashed_user, user_id, photo_id, prefer_main
+        )
     except Exception:
         _fail(transaction, s3, bucket, user_id, photo_id, repository.ERROR_PROCESSING_FAILED, logger)
         raise
@@ -50,7 +69,9 @@ def process_photo(transaction, s3, bucket: str, user_id: str, photo_id: str, log
         logger.warning("photo_processing_abandoned", extra={"photo_id": photo_id})
         return "abandoned"
 
-    _delete_original(s3, bucket, hashed_user, photo_id, logger)
+    if replaced_main:
+        _delete_replaced_main(s3, bucket, hashed_user, replaced_main, logger)
+    _delete_original(s3, bucket, source_key, photo_id, logger)
     logger.info(
         "photo_processing_ready",
         extra={"photo_id": photo_id, "duration_ms": int((time.monotonic() - started) * 1000)},
@@ -58,15 +79,27 @@ def process_photo(transaction, s3, bucket: str, user_id: str, photo_id: str, log
     return "ready"
 
 
-def _mark_ready(transaction, s3, bucket: str, hashed_user: str, user_id: str, photo_id: str) -> bool:
-    """False when the row is gone or no longer `processing` (deleted, timed out)."""
+def _mark_ready(
+    transaction, s3, bucket: str, hashed_user: str, user_id: str, photo_id: str, prefer_main: bool
+) -> tuple[bool, str | None]:
+    """Return (marked, replaced_main_id).
+
+    `marked` is False when the row is gone or no longer `processing` (deleted,
+    timed out). `replaced_main_id` is the main photo this one took over from,
+    whose `MainProfilePic/` folder the caller removes after the commit.
+    """
     with transaction(user_id) as cur:
         if repository.get_user(cur, user_id, lock=True) is None:
-            return False
-        becomes_main = repository.main_photo_id(cur, user_id) is None
+            return False, None
+        current_main = repository.main_photo_id(cur, user_id)
+        becomes_main = current_main is None or prefer_main
         if becomes_main:
             storage.copy_to_main(s3, bucket, hashed_user, photo_id)
-        return repository.mark_ready(cur, user_id, photo_id, becomes_main)
+        marked = repository.mark_ready(
+            cur, user_id, photo_id, becomes_main, replace_main=prefer_main
+        )
+        replaced = current_main if marked and prefer_main else None
+        return marked, replaced
 
 
 def _fail(transaction, s3, bucket: str, user_id: str, photo_id: str, error: str, logger) -> str:
@@ -77,12 +110,22 @@ def _fail(transaction, s3, bucket: str, user_id: str, photo_id: str, error: str,
     return "failed"
 
 
-def _delete_original(s3, bucket: str, hashed_user: str, photo_id: str, logger) -> None:
+def _delete_replaced_main(s3, bucket: str, hashed_user: str, photo_id: str, logger) -> None:
     try:
-        storage.delete_keys(s3, bucket, [storage.incoming_key(hashed_user, photo_id)])
+        storage.delete_main_folder(s3, bucket, hashed_user, photo_id)
+    except Exception as error:
+        logger.error(
+            "photo_previous_main_cleanup_failed", extra={"photo_id": photo_id, "error": str(error)}
+        )
+
+
+def _delete_original(s3, bucket: str, source_key: str, photo_id: str, logger) -> None:
+    try:
+        storage.delete_keys(s3, bucket, [source_key])
     except Exception as error:
         # The bucket expires `Incoming/` after one day, so a missed delete is
-        # not a user-visible failure.
+        # not a user-visible failure. (A legacy original sits outside `Incoming/`
+        # and is not expired by that rule.)
         logger.warning(
             "photo_incoming_delete_failed", extra={"photo_id": photo_id, "error": str(error)}
         )

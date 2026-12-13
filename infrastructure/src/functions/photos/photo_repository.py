@@ -36,6 +36,23 @@ class PhotoRow:
     error: str | None
 
 
+@dataclass(frozen=True)
+class PhotoSettings:
+    """The four privacy fields of `users` that /v1/profile/photo-settings exposes."""
+
+    public_photos_visible: bool
+    friends_photos_visible: bool
+    avatar_key: str | None
+    avatar_active: bool
+
+
+@dataclass(frozen=True)
+class SettingsContext:
+    sex: str | None
+    profile_complete_verified: bool
+    settings: PhotoSettings
+
+
 _PHOTO_COLUMNS = "photo_id::text, status, is_main, created_at, error"
 
 
@@ -56,6 +73,49 @@ def get_user(cur, user_id: str, *, lock: bool = False) -> UserRow | None:
     if row is None:
         return None
     return UserRow(sex=row[0], profile_complete_verified=bool(row[1]))
+
+
+def get_settings_context(cur, user_id: str, *, lock: bool = False) -> SettingsContext | None:
+    cur.execute(
+        "SELECT sex, profile_complete_verified, public_photos_visible, "
+        "friends_photos_visible, chosen_profile_avatar, avatar_active FROM users "
+        "WHERE user_id = %s::uuid AND deleted_at IS NULL"
+        + (" FOR UPDATE" if lock else ""),
+        (user_id,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    return SettingsContext(
+        sex=row[0],
+        profile_complete_verified=bool(row[1]),
+        settings=PhotoSettings(
+            public_photos_visible=row[2],
+            friends_photos_visible=row[3],
+            avatar_key=row[4],
+            avatar_active=row[5],
+        ),
+    )
+
+
+def update_settings(cur, user_id: str, settings: PhotoSettings) -> None:
+    cur.execute(
+        "UPDATE users SET public_photos_visible = %s, friends_photos_visible = %s, "
+        "chosen_profile_avatar = %s, avatar_active = %s, updated_at = NOW() "
+        "WHERE user_id = %s::uuid",
+        (
+            settings.public_photos_visible,
+            settings.friends_photos_visible,
+            settings.avatar_key,
+            settings.avatar_active,
+            user_id,
+        ),
+    )
+
+
+def delete_grants(cur, user_id: str) -> None:
+    """Remove every grant the owner has given to a friend."""
+    cur.execute("DELETE FROM photo_access_grants WHERE owner_id = %s::uuid", (user_id,))
 
 
 def clear_avatar(cur, user_id: str) -> None:
@@ -164,7 +224,19 @@ def main_photo_id(cur, user_id: str) -> str | None:
     return row[0] if row else None
 
 
-def mark_ready(cur, user_id: str, photo_id: str, is_main: bool) -> bool:
+def mark_ready(
+    cur, user_id: str, photo_id: str, is_main: bool, *, replace_main: bool = False
+) -> bool:
+    """Mark a `processing` photo ready. With `replace_main`, the current main
+    photo (if any) is demoted in the same transaction, but only when this photo
+    is still `processing` so a vanished row never costs the user their main."""
+    if is_main and replace_main:
+        cur.execute(
+            "UPDATE user_photos SET is_main = false WHERE user_id = %s::uuid AND is_main "
+            "AND EXISTS (SELECT 1 FROM user_photos WHERE photo_id = %s::uuid "
+            "AND user_id = %s::uuid AND status = 'processing')",
+            (user_id, photo_id, user_id),
+        )
     cur.execute(
         "UPDATE user_photos SET status = 'ready', is_main = %s "
         "WHERE photo_id = %s::uuid AND user_id = %s::uuid AND status = 'processing'",

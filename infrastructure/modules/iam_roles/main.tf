@@ -533,6 +533,34 @@ resource "aws_iam_role_policy" "aurora_writer_invoke_refresh" {
 }
 
 # ---------------------------------------------------------------------------
+# Role: aurora_writer — lambda:InvokeFunction on knotify-photos (story 16.F2.4)
+#
+# PATCH /v1/profile/me imports legacy profile_image_keys by invoking the
+# knotify-photos Lambda asynchronously (one event per key). Scoped to that one
+# function; the ARN is built from the deterministic function name, as for the
+# photos_writer self-invoke below.
+# ---------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "aurora_writer_invoke_photos" {
+  statement {
+    sid    = "InvokePhotosLambdaForLegacyImport"
+    effect = "Allow"
+    actions = [
+      "lambda:InvokeFunction",
+    ]
+    resources = [
+      "arn:${data.aws_partition.current.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:knotify-photos-${var.environment}",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "aurora_writer_invoke_photos" {
+  name   = "aurora-writer-invoke-photos"
+  role   = aws_iam_role.aurora_writer.name
+  policy = data.aws_iam_policy_document.aurora_writer_invoke_photos.json
+}
+
+# ---------------------------------------------------------------------------
 # Role: aurora_writer — S3 HeadObject on the photo buckets
 #
 # PATCH /v1/profile/me validates profile_image_keys / selfie_key with

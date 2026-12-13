@@ -175,8 +175,11 @@ class TestImageKeyBucketResolution:
         h = hashlib.sha256(user_id.encode()).hexdigest()
         return f"{h}/Selfie/{uuid.uuid4()}.jpg", [f"{h}/ProfileImages/{uuid.uuid4()}.jpg"]
 
-    def test_given_empty_jwt_sex_and_db_sex_when_patch_keys_then_uses_db_bucket(self):
+    def test_given_empty_jwt_sex_and_db_sex_when_patch_keys_then_uses_db_bucket(self, monkeypatch):
         mod = _import_handler()
+        # The legacy import (story 16.F2.4) talks to user_photos; this test is about buckets.
+        monkeypatch.setattr(mod.legacy_photos, "already_imported", lambda *_: set())
+        monkeypatch.setattr(mod.legacy_photos, "start_import", lambda *_: [])
         conn, _ = _fake_conn({**_NEW_USER_ROW, "sex": "Female"})
         selfie, photos = self._keys()
         s3 = _make_s3_client_mock()

@@ -236,3 +236,126 @@ Response `200`:
 `POST /v1/profile/photos` (legacy presigned PUT) and `POST /v1/profile/selfie`
 keep working exactly as before. The selfie is never processed or shown. The
 legacy photo endpoint is removed in story 16.F7.3.
+
+## Photo privacy settings (story 16.F2.4)
+
+Three stored toggles decide who sees clear photos. All are stored positively, so
+`false` is always the private state:
+
+| Field | Default | When `true` |
+|-------|---------|-------------|
+| `public_photos_visible` | `false` | everyone sees clear photos |
+| `friends_photos_visible` | `false` | all friends see clear photos |
+| `avatar_active` | `false` | the chosen avatar replaces photos everywhere |
+
+`avatar_key` is the chosen avatar (`male1`..`male17` for male users,
+`female1`..`female12` for female users), or `null` when none was chosen.
+An active avatar always has both visibility fields `false`. A single friend
+being let in (story 16.F2.5) is separate from these fields.
+
+Both endpoints return the full state:
+
+```json
+{
+  "public_photos_visible": false,
+  "friends_photos_visible": true,
+  "avatar_key": "male3",
+  "avatar_active": false
+}
+```
+
+### GET /v1/profile/photo-settings
+
+Response `200`: the state above. `404 user_not_found` when there is no active
+account for the token.
+
+### PATCH /v1/profile/photo-settings
+
+Request: any of the four fields; at least one is required. Other fields in the
+body are ignored. Booleans must be real JSON booleans, `avatar_key` a string.
+
+```json
+{ "avatar_key": "male3", "avatar_active": true }
+```
+
+Response `200`: the full state after the change, in the shape above. The whole
+change is one transaction; on any error nothing is changed.
+
+What a request does:
+
+- **Choosing an avatar** (`avatar_key`) stores it. It does not activate it,
+  except during registration (below).
+- **Activating** (`avatar_active: true`) needs an avatar (stored, or sent in the
+  same request). It sets both visibility fields to `false` and removes every
+  per-friend photo grant the user gave out.
+- **Turning the avatar off** (`avatar_active: false`) changes only that flag.
+  The chosen avatar is kept, photos (if any) are untouched, both visibility
+  fields stay `false` until the user turns one on. With photos, viewers fall
+  back to the visibility rules; without photos they see the default picture.
+- **Visibility** (`public_photos_visible`, `friends_photos_visible`) can be set
+  freely while the avatar is off. While the avatar is active, setting either to
+  `true` is refused. Turning the avatar off and setting a visibility field to
+  `true` in one request is allowed.
+- **During registration** (`profile_complete_verified = false`) choosing an
+  `avatar_key` also activates it and deletes all the user's uploaded photos
+  (rows first, then the files; a file that could not be removed is swept up
+  later and never reaches the response). Activating through `avatar_active:
+  true` during registration also deletes the photos. Sending `avatar_active:
+  false` together with `avatar_key` during registration only stores the avatar.
+  After registration, choosing an avatar never deletes photos.
+
+| Status | `error` | Meaning |
+|--------|---------|---------|
+| 400 | `invalid_body` / `invalid_json` | The body is missing, is not JSON, or is not an object. |
+| 400 | `no_valid_fields` | None of the four fields is present. |
+| 400 | `invalid_field` | A field has the wrong type. Body also has `field`. |
+| 400 | `sex_not_configured` | `avatar_key` was sent but the user has no sex stored yet. |
+| 400 | `invalid_avatar_key` | `avatar_key` is not in the allowed set for the user's sex. |
+| 404 | `user_not_found` | No active account for this token. |
+| 409 | `avatar_required` | `avatar_active: true` but no avatar is stored or sent. |
+| 409 | `avatar_active` | A visibility field was set to `true` while the avatar is (or becomes) active. |
+
+Example, activating an avatar after registration while friends could see photos:
+
+```
+PATCH /v1/profile/photo-settings   { "avatar_active": true }
+200  { "public_photos_visible": false, "friends_photos_visible": false,
+       "avatar_key": "male3", "avatar_active": true }
+```
+
+Example, refused:
+
+```
+PATCH /v1/profile/photo-settings   { "public_photos_visible": true }     (avatar is active)
+409  { "error": "avatar_active" }
+```
+
+## Changed: PATCH /v1/profile/me (story 16.F2.4)
+
+- `chosen_profile_avatar` and `photo_url` are no longer accepted. A request that
+  still contains them is not rejected; those two fields are ignored (a request
+  with nothing else in it answers `400 no_valid_fields`, as for any unknown
+  field). Use `PATCH /v1/profile/photo-settings` for the avatar.
+- `profile_image_keys` keeps working for the released app until story 16.F7.3.
+  The keys are validated as before (`403 invalid_key_ownership`, `400
+  key_not_uploaded`) and stored on the user as before. A key must now be a flat
+  key, `<hash>/ProfileImages/<name>` with nothing below it, otherwise
+  `403 invalid_key_ownership`.
+- In addition each new key is imported into the photo gallery: the JPEG is made
+  into the WebP variants and blur by the same background processor as
+  `/v1/profile/gallery`, and the JPEG is deleted. The first key becomes the main
+  photo when the user has no other photo yet. PATCH returns at once; each photo
+  appears in `GET /v1/profile/gallery` once it is ready (normally within
+  seconds). One that is still processing after 60 s is failed with
+  `processing_timeout` and does not appear.
+- Sending the same keys again changes nothing: a key that was imported is
+  skipped, even though its JPEG no longer exists.
+- Importing counts against the 6-photo limit: `409 photo_limit_reached` (body
+  has `max: 6`), and nothing is saved.
+- `503 photo_import_unavailable`: the profile was saved but the background job
+  could not be started for some keys. Send the same request again; keys that
+  were started are skipped, the others are imported.
+
+New code (the frontend phase 18 app) must not send `profile_image_keys`; it uses
+`/v1/profile/gallery`.
+

@@ -82,6 +82,20 @@ def master():
     conn.close()
 
 
+def _load_reference_enums() -> ModuleType:
+    """The real enum module, loaded by path because `knotify_obs` is stubbed here."""
+    path = os.path.normpath(
+        os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "..", "..", "..", "layers", "observability", "knotify_obs", "reference_enums.py",
+        )
+    )
+    spec = importlib.util.spec_from_file_location("knotify_obs.reference_enums", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture(scope="module")
 def handler_module() -> ModuleType:
     logger = MagicMock()
@@ -90,6 +104,7 @@ def handler_module() -> ModuleType:
     stub_obs.with_edge_secret = lambda function: function
     stub_obs.sign_photo_url = lambda key, owner: f"https://cf-{owner}.test/{key}?sig=1"
     sys.modules["knotify_obs"] = stub_obs
+    sys.modules["knotify_obs.reference_enums"] = _load_reference_enums()
     spec = importlib.util.spec_from_file_location("photos_handler_under_test", _HANDLER_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -123,9 +138,10 @@ class Env(SimpleNamespace):
                 (user_id,),
             )
 
-    def call(self, method: str, path: str, user_id: str) -> dict:
+    def call(self, method: str, path: str, user_id: str, body: object = None) -> dict:
         event = {
             "headers": {},
+            **({"body": body if isinstance(body, str) else json.dumps(body)} if body is not None else {}),
             "requestContext": {
                 "http": {"method": method, "path": path},
                 "authorizer": {"jwt": {"claims": {"sub": user_id}}},

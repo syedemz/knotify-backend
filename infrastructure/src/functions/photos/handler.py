@@ -10,12 +10,16 @@ HTTP API routes (all JWT-authed, all behind the edge secret):
   GET    /v1/profile/gallery/{photoId}           status of one photo
   DELETE /v1/profile/gallery/{photoId}           delete one photo (204)
   PUT    /v1/profile/gallery/{photoId}/main      make it the main photo
+  GET    /v1/profile/photo-settings              privacy toggles + avatar (story 16.F2.4)
+  PATCH  /v1/profile/photo-settings              change any of them
 
 The same Lambda also runs the processing itself: `complete` invokes it
 asynchronously with `{"action": "process_photo", ...}` (an HTTP API request
 cannot wait, it is cut off after 30 s). That event never comes from API
 Gateway and skips the edge-secret check; only principals with
-lambda:InvokeFunction on this function can send it.
+lambda:InvokeFunction on this function can send it. The profile Lambda sends
+the same event, with a `source_key`, to import legacy JPEG uploads (story
+16.F2.4); the key is already ownership-checked there.
 
 Design notes:
   - Identity comes from the JWT `sub`, never from the request.
@@ -42,8 +46,13 @@ import boto3
 import knotify_db
 import photo_processing as processing
 import photo_repository as repository
+import photo_settings as settings_rules
 import photo_storage as storage
 from knotify_obs import init_logger, sign_photo_url, with_edge_secret
+from knotify_obs.reference_enums import (
+    ALLOWED_AVATAR_KEYS_FEMALE,
+    ALLOWED_AVATAR_KEYS_MALE,
+)
 
 logger = init_logger("knotify_photos")
 
@@ -57,6 +66,8 @@ _MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 _UPLOAD_CONTENT_TYPE = "image/jpeg"
 
 _PROCESS_ACTION = "process_photo"
+
+_SETTINGS_PATH = "/v1/profile/photo-settings"
 
 _GALLERY_PATH = re.compile(
     r"^/v1/profile/gallery(?:/(?P<photo_id>[^/]+)(?P<suffix>/complete|/main)?)?$"
@@ -385,6 +396,61 @@ def _handle_set_main(user_id: str, photo_id: str) -> dict:
     return _json_response(200, {"photo": _photo_view(main, hashed_user, owner)})
 
 
+def _settings_body(settings: repository.PhotoSettings) -> dict:
+    return {
+        "public_photos_visible": settings.public_photos_visible,
+        "friends_photos_visible": settings.friends_photos_visible,
+        "avatar_key": settings.avatar_key,
+        "avatar_active": settings.avatar_active,
+    }
+
+
+def _handle_get_settings(user_id: str, _body: object = None) -> dict:
+    with _transaction(user_id) as cur:
+        context = repository.get_settings_context(cur, user_id)
+        if context is None:
+            raise ApiError(404, "user_not_found")
+    return _json_response(200, _settings_body(context.settings))
+
+
+def _handle_patch_settings(user_id: str, raw_body: str | None) -> dict:
+    try:
+        patch = settings_rules.parse_patch(json.loads(raw_body) if raw_body else None)
+        with _transaction(user_id) as cur:
+            context = repository.get_settings_context(cur, user_id, lock=True)
+            if context is None:
+                raise ApiError(404, "user_not_found")
+            decision = settings_rules.decide(
+                context.settings,
+                patch,
+                registration=not context.profile_complete_verified,
+                allowed_avatar_keys=(
+                    _allowed_avatar_keys(context.sex) if "avatar_key" in patch else frozenset()
+                ),
+            )
+            repository.update_settings(cur, user_id, decision.settings)
+            if decision.clear_grants:
+                repository.delete_grants(cur, user_id)
+            deleted_photo_ids: list[str] = []
+            if decision.delete_photos:
+                bucket, _ = _bucket_for(context.sex)
+                deleted_photo_ids = repository.delete_all(cur, user_id)
+    except json.JSONDecodeError:
+        raise ApiError(400, "invalid_json") from None
+    except settings_rules.SettingsRejected as rejected:
+        raise ApiError(rejected.status_code, rejected.body.pop("error"), **rejected.body) from None
+
+    # The database change is committed; removing the files is best effort, and
+    # whatever is left over is swept by the cleanup of story 16.F7.1.
+    if deleted_photo_ids:
+        _cleanup_best_effort(bucket, storage.user_hash(user_id), deleted_photo_ids)
+    return _json_response(200, _settings_body(decision.settings))
+
+
+def _allowed_avatar_keys(sex: str | None) -> frozenset[str]:
+    return ALLOWED_AVATAR_KEYS_MALE if _bucket_for(sex)[1] == "male" else ALLOWED_AVATAR_KEYS_FEMALE
+
+
 # ---------------------------------------------------------------------------
 # Routing and entrypoints
 # ---------------------------------------------------------------------------
@@ -393,6 +459,10 @@ def _handle_set_main(user_id: str, photo_id: str) -> dict:
 def _dispatch(event: dict, user_id: str) -> dict:
     http = event.get("requestContext", {}).get("http", {})
     method = http.get("method", "").upper()
+    if http.get("path", "") == _SETTINGS_PATH:
+        settings_routes = {"GET": _handle_get_settings, "PATCH": _handle_patch_settings}
+        handle = settings_routes.get(method)
+        return handle(user_id, event.get("body")) if handle else _json_response(404, {"error": "not_found"})
     match = _GALLERY_PATH.match(http.get("path", ""))
     if match is None:
         return _json_response(404, {"error": "not_found"})
@@ -436,6 +506,8 @@ def _handle_process(event: dict) -> dict:
         event["user_id"],
         event["photo_id"],
         logger,
+        source_key=event.get("source_key"),
+        prefer_main=bool(event.get("prefer_main")),
     )
     return {"status": status}
 

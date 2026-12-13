@@ -1,6 +1,6 @@
 {
-  "_comment": "Type guard for the knotify Postgres schema. Updated after each migration that touches column shapes. Consumers import this to validate runtime query results against the declared column set. Generated from migrations 0000-0027.",
-  "version": "0027",
+  "_comment": "Type guard for the knotify Postgres schema. Updated after each migration that touches column shapes. Consumers import this to validate runtime query results against the declared column set. Generated from migrations 0000-0028.",
+  "version": "0028",
   "tables": {
     "users": {
       "columns": {
@@ -85,11 +85,13 @@
         "is_main":    { "type": "boolean",     "nullable": false, "default": false },
         "created_at": { "type": "timestamptz", "nullable": false },
         "processing_started_at": { "type": "timestamptz", "nullable": true, "added_in": "0027" },
-        "error":      { "type": "text",        "nullable": true, "added_in": "0027" }
+        "error":      { "type": "text",        "nullable": true, "added_in": "0027" },
+        "legacy_key": { "type": "text",        "nullable": true, "added_in": "0028" }
       },
       "indexes": {
         "idx_user_photos_one_main_per_user": { "type": "btree", "columns": ["user_id"], "unique": true, "partial": "is_main" },
-        "idx_user_photos_user_id":           { "type": "btree", "columns": ["user_id"] }
+        "idx_user_photos_user_id":           { "type": "btree", "columns": ["user_id"] },
+        "idx_user_photos_legacy_key":        { "type": "btree", "columns": ["user_id", "legacy_key"], "unique": true, "partial": "legacy_key IS NOT NULL", "added_in": "0028" }
       },
       "checks": {
         "user_photos_main_must_be_ready": { "expression": "NOT is_main OR status = 'ready'" },

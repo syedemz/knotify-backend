@@ -665,6 +665,10 @@ module "profile" {
     # and selfie_key against the bucket for the user's sex.
     MALE_BUCKET_NAME   = module.s3.male_bucket_name
     FEMALE_BUCKET_NAME = module.s3.female_bucket_name
+
+    # Name of the knotify-photos Lambda — PATCH /v1/profile/me starts the
+    # background import of legacy profile_image_keys through it (story 16.F2.4).
+    PHOTOS_FUNCTION_NAME = "knotify-photos-${var.environment}"
   })
 }
 

@@ -63,6 +63,10 @@ Routes under test (20 total, enumerated from dev/main.tf):
     DELETE /v1/profile/gallery/{photoId}
     PUT    /v1/profile/gallery/{photoId}/main
 
+  16.F2.4 / photo privacy settings (2 routes):
+    GET   /v1/profile/photo-settings
+    PATCH /v1/profile/photo-settings
+
 NOTE (drift advisory — 2026-06-10):
   Dev infrastructure is currently destroyed. These tests are authored and
   committed so CI can run them on the next terraform apply. Until that apply
@@ -149,6 +153,9 @@ _EXPECTED_ROUTE_KEYS: frozenset[str] = frozenset(
         "GET /v1/profile/gallery/{photoId}",
         "DELETE /v1/profile/gallery/{photoId}",
         "PUT /v1/profile/gallery/{photoId}/main",
+        # story 16.F2.4 — photo privacy settings
+        "GET /v1/profile/photo-settings",
+        "PATCH /v1/profile/photo-settings",
     ]
 )
 
