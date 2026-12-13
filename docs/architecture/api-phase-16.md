@@ -411,3 +411,117 @@ the friendship ends: unfriend (`DELETE /v1/friends/{userId}`), block
 (`POST /v1/blocks`) and account deletion. Becoming friends again starts with no
 grant; the owner must grant again. Turning the avatar on (`PATCH
 /v1/profile/photo-settings`) also removes all of the owner's grants.
+
+## `display_photo` and `gallery` (story 16.F2.6)
+
+Built and implemented in `knotify_obs/photo_visibility.py`; no endpoint returns it
+yet. Stories 16.F2.7 (deck, search, bookmarks, blocks, username lookup,
+notifications) and 16.F2.8 (friends, profiles, own profile) switch the endpoints
+over. After that, `photo_url`, `chosen_profile_avatar` and raw S3 keys disappear
+from those responses. The client never chooses a tier and never decides whether
+a picture is clear: it renders what it is given.
+
+### Shapes
+
+```
+{ "kind": "avatar",  "avatar_key": "male3" }
+
+{ "kind": "photo", "photo_id": "11111111-1111-4111-8111-111111111111", "blurred": true,
+  "urls": { "thumb": "https://...", "card": "https://..." },
+  "expires_at": "2026-12-13T14:45:00Z" }
+
+{ "kind": "photo", "photo_id": "11111111-...", "blurred": false,
+  "urls": { "thumb": "https://...", "card": "https://...", "full": "https://..." },
+  "expires_at": "2026-12-13T14:45:00Z" }
+
+{ "kind": "default" }          // the app shows Male1 (men) or Female3 (women)
+```
+
+- `full` exists only when `blurred` is `false`. A blurred photo never has it.
+- A blurred photo is a different image (shrunk to 24 px, then enlarged), so no
+  detail can be recovered from it.
+- `gallery` is a sibling of `display_photo` in the response row. It is present
+  only when the viewer may see clear photos at tier FRIEND or SELF. Otherwise
+  the key is absent, not `[]`. Each entry has the photo shape above plus
+  `is_main`, always `blurred: false`; the main photo comes first.
+- `display_photo` is the main photo (`MainProfilePic/` files). `gallery` entries
+  are the `ProfileImages/` files.
+- `expires_at` is a signed-URL expiry on a 15-minute boundary, 45 to 60 minutes
+  away. Within one window the same URL is returned, so the app and the CDN can
+  cache it. Refetch the profile when `expires_at` is near; do not guess.
+- Hiding photos stops new access. A URL already issued stays valid until
+  `expires_at`; nothing can recall a picture someone has already seen.
+
+### Which tier a screen gets
+
+| Surface | Tier |
+| --- | --- |
+| Deck, search, username lookup, bookmarks, blocked list | PUBLIC (even if the viewer is a friend) |
+| Friend requests (either direction) and the profile opened from one | PUBLIC, never a gallery |
+| Friends list, message list, chat header, friend profile | FRIEND |
+| Bell notifications | FRIEND if currently friends, otherwise PUBLIC |
+| Own profile | SELF |
+
+### Result for every visibility case
+
+First match wins. "Photo" means the owner has a ready main photo.
+
+| # | Tier | Owner state | Viewer | `display_photo` | `gallery` |
+| --- | --- | --- | --- | --- | --- |
+| 1 | PUBLIC / FRIEND | avatar active with a valid avatar | anyone | `avatar` | absent |
+| 2 | PUBLIC / FRIEND | no photo, no active avatar | anyone | `default` | absent |
+| 3 | PUBLIC | photo, `public_photos_visible` false | anyone | `photo`, `blurred: true` | absent |
+| 4 | PUBLIC | photo, `public_photos_visible` true | anyone | `photo`, `blurred: false` | absent |
+| 5 | FRIEND | photo, all three of public / friends / grant off | friend | `photo`, `blurred: true` | absent |
+| 6 | FRIEND | photo, `friends_photos_visible` true | any friend | `photo`, `blurred: false` | present |
+| 7 | FRIEND | photo, grant from owner to this viewer | that friend only | `photo`, `blurred: false` | present |
+| 8 | FRIEND | photo, `public_photos_visible` true | friend | `photo`, `blurred: false` | present |
+| 9 | SELF | photo (even with the avatar active) | the owner | `photo`, `blurred: false` | present |
+| 10 | SELF | no photo, avatar active | the owner | `avatar` | absent |
+
+Anything unexpected (an unknown tier, a missing field, a deleted or hidden
+owner, a missing sex, a failed query or a signing error) gives `default`.
+Never a clear photo. Owners the database does not return to the caller (row
+level security shows only the opposite sex and the caller) also give `default`.
+
+Examples:
+
+```
+Row 1  { "display_photo": { "kind": "avatar", "avatar_key": "female4" } }
+
+Row 2  { "display_photo": { "kind": "default" } }
+
+Row 3  { "display_photo": { "kind": "photo", "photo_id": "11111111-...", "blurred": true,
+           "urls": { "thumb": ".../MainProfilePic/11111111-.../blur_thumb.webp?Expires=...&Signature=...&Key-Pair-Id=...",
+                     "card":  ".../MainProfilePic/11111111-.../blur_card.webp?..." },
+           "expires_at": "2026-12-13T14:45:00Z" } }
+
+Row 4  { "display_photo": { "kind": "photo", "photo_id": "11111111-...", "blurred": false,
+           "urls": { "thumb": ".../MainProfilePic/11111111-.../clear_thumb.webp?...",
+                     "card":  ".../clear_card.webp?...", "full": ".../clear_full.webp?..." },
+           "expires_at": "2026-12-13T14:45:00Z" } }
+
+Rows 6-9  { "display_photo": { ...as row 4... },
+            "gallery": [
+              { "kind": "photo", "photo_id": "11111111-...", "is_main": true,  "blurred": false,
+                "urls": { "thumb": ".../ProfileImages/11111111-.../clear_thumb.webp?...", "card": "...", "full": "..." },
+                "expires_at": "2026-12-13T14:45:00Z" },
+              { "kind": "photo", "photo_id": "22222222-...", "is_main": false, "blurred": false, "urls": { ... },
+                "expires_at": "2026-12-13T14:45:00Z" } ] }
+
+Row 5  { "display_photo": { ...as row 3... } }          // no "gallery" key
+```
+
+### Server notes
+
+- The only decision code is `photo_visibility.decide`; the URL builder takes the
+  file prefix (`blur_` or `clear_`) from the decision, so a blurred decision
+  cannot produce a clear key.
+- Privacy fields are read live from `users`, `user_photos` and
+  `photo_access_grants` (one query for a whole page of owners, plus one for
+  galleries). `deck_view` is never used, so hiding photos takes effect at once.
+- `sign_photo_url` keeps the parsed CloudFront key per cold start. A 20-card
+  deck signs 40 URLs with at most one Secrets Manager call per key. Measured on
+  a dev PC: 40 URLs in 57 ms on the first call (includes parsing the key) and
+  23 ms afterwards. Lambda arm64 timings are to be read from the F2.7 latency
+  check.

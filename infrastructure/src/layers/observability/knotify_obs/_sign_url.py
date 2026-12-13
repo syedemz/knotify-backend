@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import datetime, timezone
 from typing import Callable, Literal
 
 import boto3
@@ -90,6 +91,26 @@ def _get_sm_client():
 # ---------------------------------------------------------------------------
 
 
+_signer_cache: dict[tuple[str, str], CloudFrontSigner] = {}
+
+
+def _clear_signer_cache() -> None:
+    """Forget cached signers (tests, and a deliberate key refresh)."""
+    _signer_cache.clear()
+
+
+def _get_cf_signer(secret_name: str, key_pair_id: str) -> CloudFrontSigner:
+    """Return the CloudFront signer for a secret, loading and parsing it once."""
+    cache_key = (secret_name, key_pair_id)
+    cached = _signer_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    secret_resp = _get_sm_client().get_secret_value(SecretId=secret_name)
+    signer = CloudFrontSigner(key_pair_id, _make_rsa_signer(secret_resp["SecretString"]))
+    _signer_cache[cache_key] = signer
+    return signer
+
+
 def _make_rsa_signer(private_key_pem: str) -> Callable[[bytes], bytes]:
     """
     Build an RSA-SHA1 signing callable from a PEM-encoded private key string.
@@ -121,6 +142,7 @@ def _make_rsa_signer(private_key_pem: str) -> Callable[[bytes], bytes]:
 def sign_photo_url(
     object_key: str,
     bucket_owner: Literal["male", "female"],
+    expires_epoch: int | None = None,
 ) -> str:
     """
     Generate a CloudFront canned-policy signed URL for a photo object.
@@ -155,17 +177,10 @@ def sign_photo_url(
             f"bucket_owner must be 'male' or 'female', got {bucket_owner!r}"
         )
 
-    # Fetch the RSA private key from Secrets Manager
-    sm = _get_sm_client()
-    secret_resp = sm.get_secret_value(SecretId=secret_name)
-    private_key_pem: str = secret_resp["SecretString"]
+    cf_signer = _get_cf_signer(secret_name, key_pair_id)
 
-    # Build the CloudFront signer
-    rsa_signer = _make_rsa_signer(private_key_pem)
-    cf_signer = CloudFrontSigner(key_pair_id, rsa_signer)
-
-    # Compute expiry as a Unix epoch timestamp (integer)
-    expires_epoch = _now_utc_epoch() + _SIGNED_URL_TTL_SECONDS
+    if expires_epoch is None:
+        expires_epoch = _now_utc_epoch() + _SIGNED_URL_TTL_SECONDS
 
     # Construct the base URL for the object
     url = f"https://{cf_domain}/{object_key}"
@@ -174,8 +189,6 @@ def sign_photo_url(
     # CloudFrontSigner.generate_presigned_url expects a datetime object for
     # date_less_than when using custom policies; for the canned policy we
     # use generate_presigned_url with the expire_date kwarg.
-    from datetime import datetime, timezone
-
     expire_dt = datetime.fromtimestamp(expires_epoch, tz=timezone.utc)
     signed_url: str = cf_signer.generate_presigned_url(url, date_less_than=expire_dt)
     return signed_url
