@@ -974,3 +974,80 @@ GET /v1/reels
 GET /v1/reels?seed=a1b2c3&limit=10
 GET /v1/reels?seed=a1b2c3&limit=10&cursor=<next_cursor from the page above>
 ```
+
+## Google sign-in (stories 16.F1.1-16.F1.3)
+
+Google sign-in uses Cognito's hosted OAuth endpoints, not a REST endpoint of
+ours. This section lists what the app needs. Background, Google Console steps
+and the full linking rules are in `docs/GOOGLE_SIGN_IN.md`.
+
+### App configuration
+
+| Setting | Dev value |
+|---------|-----------|
+| Cognito domain (Terraform output `cognito_domain`) | `knotify-dev.auth.eu-central-1.amazoncognito.com` |
+| User pool | `eu-central-1_LpNtSxYGJ` |
+| App client | `knotify-dev-app` (public, no secret, PKCE) |
+| Identity providers | `COGNITO` (email + password, unchanged) and `Google` |
+| OAuth flow | authorization code (`code`) |
+| Scopes | `openid email profile aws.cognito.signin.user.admin` |
+| Callback URL | `knotify://callback/` |
+| Sign-out URL | `knotify://signout/` |
+
+Prod has no Google provider yet (`enable_google_idp = false`); the prod value
+of `cognito_domain` is empty until then.
+
+Google only supplies `email` and `email_verified`. Names, gender, birthday and
+picture are never copied from Google: the user enters them in registration as
+an email user does. A Google user's tokens carry the same claims
+(`custom:profile_complete`, `custom:user_sex`) as an email user's.
+
+### Sign-up error codes
+
+The pre-sign-up trigger rejects some sign-ups. Cognito reports the rejection
+as the message `PreSignUp failed with error <CODE>.` Match on `<CODE>`, not on
+the whole sentence.
+
+- For email sign-up (`signUp`) the message arrives in the thrown error
+  (Cognito exception `UserLambdaValidationException`).
+- For Google sign-in the hosted flow ends at the callback URL with the message
+  in the `error_description` query parameter (URL-encoded).
+
+Both delivery paths are the documented Cognito behaviour but have not yet been
+seen on a real run; the first frontend test of each records what actually
+arrives (see Active blockers in `context.md`).
+
+| Code | When | Suggested app behaviour |
+|------|------|-------------------------|
+| `EMAIL_USES_GOOGLE` | Email sign-up with an address that already belongs to a Google account | "This email is registered with Google. Continue with Google." |
+| `GOOGLE_EMAIL_NOT_VERIFIED` | Google says the address is not verified | Ask the user to verify the address with Google, or sign up with email |
+| `GOOGLE_EMAIL_INVALID` | Google sent no usable email address | Generic "Google sign-in failed, try email sign-up" |
+| `EMAIL_ACCOUNT_NOT_LINKABLE` | An email account with this address exists but cannot be linked safely (not verified, disabled, or more than one) | "An account with this email already exists. Log in with your password." |
+| `SIGN_UP_UNAVAILABLE` | Temporary server problem during Google sign-up (fails closed on purpose) | "Something went wrong, try again in a moment." Retry is safe. |
+| `UNSUPPORTED_SIGN_UP` | Any other provider or flow | Generic error; should never happen in the app |
+
+Email sign-up is never refused because of a server problem: on a server error
+the trigger lets the email sign-up through.
+
+### First Google sign-in for an existing email account
+
+When a person who already has a confirmed email account signs in with Google
+for the first time, the backend links Google to that existing account (same
+user id, profile, friends and chats). Cognito then fails that one sign-in. The
+next attempt signs in to the existing account. The app retries automatically,
+once (frontend story 18.F1.1).
+
+The error text is reported as `Already found an entry for username` (AWS
+re:Post), but it has NOT been confirmed on a real run yet. Until it is:
+
+- match loosely (case-insensitive substring `already found an entry`);
+- retry only once, and only for this error;
+- log the exact text received on the first real test and record it in
+  `context.md` and in the docstring of
+  `infrastructure/src/functions/cognito_pre_sign_up/handler.py`.
+
+### Account deletion
+
+Unchanged for the app (`DELETE /v1/profile/me`). For a Google account, or an
+email account linked to Google, deletion also removes the Google link, so the
+same Google account can sign up again later as a new user.
