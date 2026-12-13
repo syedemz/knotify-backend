@@ -34,10 +34,17 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 import time
 import uuid
 
 import pytest
+
+_OBSERVABILITY_LAYER = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "layers", "observability")
+)
+if _OBSERVABILITY_LAYER not in sys.path:
+    sys.path.insert(0, _OBSERVABILITY_LAYER)
 
 pytestmark = pytest.mark.integration
 

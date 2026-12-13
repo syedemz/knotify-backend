@@ -65,6 +65,8 @@ from datetime import timezone
 
 import pytest
 
+from .cognito_test_users import create_confirmed_user_with_env_connection
+
 pytestmark = pytest.mark.integration
 
 
@@ -234,15 +236,8 @@ def test_given_friends_when_a_blocks_b_then_block_created_and_friendship_destroy
 
     try:
         # Sign up B
-        signup_resp = cognito_client.sign_up(
-            ClientId=integration_client_id,
-            Username=b_email,
-            Password=b_password,
-        )
-        b_id = signup_resp["UserSub"]
-        cognito_client.admin_confirm_sign_up(
-            UserPoolId=user_pool_id,
-            Username=b_email,
+        b_id = create_confirmed_user_with_env_connection(
+            cognito_client, user_pool_id=user_pool_id, email=b_email, password=b_password,
         )
 
         # Initial auth for B
@@ -555,15 +550,8 @@ def test_given_not_friends_when_a_blocks_b_then_returns_409_not_friends(
         import psycopg2
         from conftest import _get_aurora_master_creds, _aurora_master_conn
 
-        signup_resp = cognito_client.sign_up(
-            ClientId=integration_client_id,
-            Username=b_email,
-            Password=b_password,
-        )
-        b_id = signup_resp["UserSub"]
-        cognito_client.admin_confirm_sign_up(
-            UserPoolId=user_pool_id,
-            Username=b_email,
+        b_id = create_confirmed_user_with_env_connection(
+            cognito_client, user_pool_id=user_pool_id, email=b_email, password=b_password,
         )
 
         # Complete B's profile (needed so Aurora has a users row for B)
