@@ -99,6 +99,14 @@ WHERE user_id = %s::uuid
   AND deleted_at IS NULL
 """
 
+# Photo access grants in both directions (story 16.F2.5). Friendship rows survive
+# a soft delete for 30 days, so the grants are removed here explicitly; a hard
+# purge would cascade them anyway. Runs in the same transaction as the UPDATE.
+_DELETE_GRANTS_SQL = """
+DELETE FROM photo_access_grants
+WHERE owner_id = %s::uuid OR viewer_id = %s::uuid
+"""
+
 # Module-level connection cache — reused across warm invocations.
 _conn = None
 
@@ -146,6 +154,7 @@ def handler(event: dict, context: Any) -> dict:
     try:
         with knotify_db.rls_context(conn, user_id, ""):
             with conn.cursor() as cur:
+                cur.execute(_DELETE_GRANTS_SQL, (user_id, user_id))
                 cur.execute(_SOFT_DELETE_SQL, (user_id,))
                 rows_affected = cur.rowcount
     except Exception:

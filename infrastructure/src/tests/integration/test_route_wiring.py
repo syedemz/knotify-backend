@@ -124,6 +124,9 @@ _EXPECTED_ROUTE_KEYS: frozenset[str] = frozenset(
         # story 6.2 — friends
         "GET /v1/friends",
         "DELETE /v1/friends/{userId}",
+        # story 16.F2.5 — per-friend photo access
+        "PUT /v1/friends/{userId}/photo-access",
+        "DELETE /v1/friends/{userId}/photo-access",
         "GET /v1/friend-requests",
         "POST /v1/friend-requests",
         "POST /v1/friend-requests/{id}/accept",

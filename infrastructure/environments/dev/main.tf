@@ -919,9 +919,11 @@ resource "aws_lambda_permission" "blocks_api_gateway" {
 # ---------------------------------------------------------------------------
 # knotify-friends Lambda — story 6.2, extended by story 8.9b
 #
-# Handles seven routes:
+# Handles nine routes:
 #   GET    /v1/friends                          — block-filtered friend list
 #   DELETE /v1/friends/{userId}                 — remove a friendship
+#   PUT    /v1/friends/{userId}/photo-access    — grant photo access (16.F2.5)
+#   DELETE /v1/friends/{userId}/photo-access    — withdraw photo access (16.F2.5)
 #   GET    /v1/friend-requests                  — block-filtered request list
 #   POST   /v1/friend-requests                  — send a request (block-aware)
 #   POST   /v1/friend-requests/{id}/accept      — accept a pending request
@@ -984,6 +986,23 @@ resource "aws_apigatewayv2_route" "get_friends" {
 resource "aws_apigatewayv2_route" "delete_friend" {
   api_id             = module.api_gateway.api_id
   route_key          = "DELETE /v1/friends/{userId}"
+  target             = "integrations/${aws_apigatewayv2_integration.friends.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+# Story 16.F2.5 - per-friend photo access (grant / withdraw)
+resource "aws_apigatewayv2_route" "put_friend_photo_access" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "PUT /v1/friends/{userId}/photo-access"
+  target             = "integrations/${aws_apigatewayv2_integration.friends.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
+resource "aws_apigatewayv2_route" "delete_friend_photo_access" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "DELETE /v1/friends/{userId}/photo-access"
   target             = "integrations/${aws_apigatewayv2_integration.friends.id}"
   authorization_type = "JWT"
   authorizer_id      = module.api_gateway.authorizer_id

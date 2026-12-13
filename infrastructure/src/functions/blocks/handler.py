@@ -113,6 +113,13 @@ WHERE (user_a = %s::uuid AND user_b = %s::uuid)
    OR (user_a = %s::uuid AND user_b = %s::uuid)
 """
 
+# Photo access grants between the pair, both directions (story 16.F2.5).
+_DELETE_PAIR_GRANTS_SQL = """
+DELETE FROM photo_access_grants
+WHERE (owner_id = %s::uuid AND viewer_id = %s::uuid)
+   OR (owner_id = %s::uuid AND viewer_id = %s::uuid)
+"""
+
 # Delete any pending friend_requests between the pair in either direction.
 # Columns per migration 0005: from_user_id / to_user_id (NOT requester_id/receiver_id).
 _DELETE_FRIEND_REQUESTS_SQL = """
@@ -393,6 +400,10 @@ def _handle_post_blocks(event: dict, user_id: str, user_sex: str) -> dict:
                 cur.execute(_INSERT_BLOCK_SQL, (blocker_id, blocked_id))
                 cur.execute(
                     _DELETE_FRIENDSHIP_SQL,
+                    (blocker_id, blocked_id, blocked_id, blocker_id),
+                )
+                cur.execute(
+                    _DELETE_PAIR_GRANTS_SQL,
                     (blocker_id, blocked_id, blocked_id, blocker_id),
                 )
                 cur.execute(

@@ -1,6 +1,6 @@
 phase: 16
 title: Major features — Google sign-in, real photos with blur/avatar privacy, ID documents, email sender, news, reels
-last_updated: 2026-12-13 (16.F2.4 photo-settings endpoint + legacy profile_image_keys import via the async processor shipped (migration 0028); 16.F2.3 photo gallery endpoints + async processing shipped, live checks gated until group A merge; 16.F2.2 image layer, photo_variants and bucket hardening shipped; 16.F2.1 schema migration 0026 shipped; created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
+last_updated: 2026-12-13 (16.F2.5 per-friend photo access shipped: PUT/DELETE /v1/friends/{userId}/photo-access, photos_shared_by_me on GET /v1/friends, grants removed with the friendship on unfriend, block and account deletion; 16.F2.4 photo-settings endpoint + legacy profile_image_keys import via the async processor shipped (migration 0028); 16.F2.3 photo gallery endpoints + async processing shipped, live checks gated until group A merge; 16.F2.2 image layer, photo_variants and bucket hardening shipped; 16.F2.1 schema migration 0026 shipped; created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
 
 context_summary: |
   Phase 16 is the backend counterpart to `knotify-frontend` phase 18. Source of
@@ -367,7 +367,7 @@ stories:
   - id: 16.F2.5
     title: Per-friend photo access
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 249
     depends_on: [16.F2.4]
     acceptance_criteria:

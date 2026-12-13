@@ -359,3 +359,55 @@ PATCH /v1/profile/photo-settings   { "public_photos_visible": true }     (avatar
 New code (the frontend phase 18 app) must not send `profile_image_keys`; it uses
 `/v1/profile/gallery`.
 
+## Per-friend photo access (story 16.F2.5)
+
+An owner can let one named friend see their clear photos (a row in
+`photo_access_grants`). A grant only ever adds access: with "visible to all
+friends" on, one friend cannot be singled out for blurring. All three routes are
+served by the friends Lambda.
+
+### PUT /v1/friends/{userId}/photo-access
+
+Grant the caller's clear photos to that friend. No body. Idempotent: repeating it
+changes nothing.
+
+```
+PUT /v1/friends/6f1c0f0e-2b0a-4a3e-9d57-0a4f6c1d9e11/photo-access
+200  { "user_id": "6f1c0f0e-2b0a-4a3e-9d57-0a4f6c1d9e11", "photos_shared_by_me": true }
+```
+
+| Status | Body | When |
+| --- | --- | --- |
+| 200 | as above | grant exists after the call (new or already there) |
+| 404 | `{ "error": "not_friends" }` | the id is not a current, live friend (also: yourself, unknown id, deleted account) |
+| 409 | `{ "error": "avatar_active" }` | the caller's avatar is active; turn it off first via `PATCH /v1/profile/photo-settings` |
+
+### DELETE /v1/friends/{userId}/photo-access
+
+Withdraw the grant. Idempotent: no grant to remove is still `200`. Allowed while
+the avatar is active.
+
+```
+DELETE /v1/friends/6f1c0f0e-2b0a-4a3e-9d57-0a4f6c1d9e11/photo-access
+200  { "user_id": "6f1c0f0e-2b0a-4a3e-9d57-0a4f6c1d9e11", "photos_shared_by_me": false }
+```
+
+`404 not_friends` as for PUT.
+
+### Changed: GET /v1/friends
+
+Every row gains `photos_shared_by_me` (boolean): `true` when the caller has
+granted that friend access. It says nothing about what that friend granted to
+the caller.
+
+```
+200  { "friends": [ { "user_id": "6f1c0f0e-...", "first_name": "...", "photos_shared_by_me": true }, ... ] }
+```
+
+### When grants disappear
+
+Grants are removed in both directions, in the same database transaction, when
+the friendship ends: unfriend (`DELETE /v1/friends/{userId}`), block
+(`POST /v1/blocks`) and account deletion. Becoming friends again starts with no
+grant; the owner must grant again. Turning the avatar on (`PATCH
+/v1/profile/photo-settings`) also removes all of the owner's grants.
