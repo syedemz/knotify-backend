@@ -41,3 +41,15 @@ variable "pre_token_generation_lambda_arn" {
   EOT
   type        = string
 }
+
+variable "enable_google_idp" {
+  description = "Create the Cognito domain and the Google identity provider, and let the app client use the hosted-UI authorization-code flow. Reads secret knotify/<env>/google-oauth when true. Dev true; prod false until prod exists."
+  type        = bool
+  default     = false
+}
+
+variable "cognito_domain_prefix" {
+  description = "Prefix of the Cognito hosted domain (<prefix>.auth.<region>.amazoncognito.com). Null means knotify-<environment>. Changing it changes the redirect URI that must be registered in Google Cloud Console."
+  type        = string
+  default     = null
+}

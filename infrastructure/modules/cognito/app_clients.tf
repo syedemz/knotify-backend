@@ -54,6 +54,17 @@ resource "aws_cognito_user_pool_client" "app" {
     id_token      = "minutes"
     refresh_token = "days"
   }
+
+  # Google sign-in (story 16.F1.2). Public client: PKCE is used by the app, no
+  # secret. All of these arguments are updatable in place; they are null when
+  # enable_google_idp is false so prod's client is unchanged. Referencing the
+  # identity provider orders its creation before the client lists "Google".
+  supported_identity_providers         = var.enable_google_idp ? ["COGNITO", aws_cognito_identity_provider.google[0].provider_name] : null
+  allowed_oauth_flows_user_pool_client = var.enable_google_idp ? true : null
+  allowed_oauth_flows                  = var.enable_google_idp ? ["code"] : null
+  allowed_oauth_scopes                 = var.enable_google_idp ? ["openid", "email", "profile", "aws.cognito.signin.user.admin"] : null
+  callback_urls                        = var.enable_google_idp ? ["knotify://callback/"] : null
+  logout_urls                          = var.enable_google_idp ? ["knotify://signout/"] : null
 }
 
 # ---------------------------------------------------------------------------

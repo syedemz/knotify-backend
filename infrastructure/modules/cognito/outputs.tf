@@ -22,3 +22,8 @@ output "integration_test_app_client_id" {
   description = "Client ID of the dev-only integration-test app client (ADMIN_USER_PASSWORD_AUTH). Empty string in prod — this client is not created outside of the dev environment. The id is not a credential; this output is non-sensitive."
   value       = try(aws_cognito_user_pool_client.integration_test[0].id, "")
 }
+
+output "cognito_domain" {
+  description = "Hosted-UI domain for the frontend OAuth config (<prefix>.auth.<region>.amazoncognito.com, no scheme). Empty string when enable_google_idp is false. The Google redirect URI is https://<this value>/oauth2/idpresponse."
+  value       = try("${aws_cognito_user_pool_domain.this[0].domain}.auth.${data.aws_region.current.region}.amazoncognito.com", "")
+}

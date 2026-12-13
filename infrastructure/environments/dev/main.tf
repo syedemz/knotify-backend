@@ -561,6 +561,15 @@ module "cognito" {
   # Wire the pre-token-generation trigger (story 4.4).
   # V2_0 trigger shape â€” requires AUDIT Advanced Security Mode (default).
   pre_token_generation_lambda_arn = module.cognito_pre_token_generation.function_arn
+
+  # Google sign-in (story 16.F1.2) — dev: Google sign-in on (secret knotify/dev/google-oauth must exist).
+  # See docs/GOOGLE_SIGN_IN.md.
+  enable_google_idp = true
+}
+
+output "cognito_domain" {
+  description = "Cognito hosted-UI domain for the frontend OAuth config. Empty when Google sign-in is off."
+  value       = module.cognito.cognito_domain
 }
 
 # ---------------------------------------------------------------------------

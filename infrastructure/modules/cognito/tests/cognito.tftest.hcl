@@ -27,6 +27,13 @@ mock_provider "aws" {
       name   = "eu-central-1"
     }
   }
+
+  # Fixture only; the real values live in Secrets Manager and are never in the repo.
+  mock_data "aws_secretsmanager_secret_version" {
+    defaults = {
+      secret_string = "{\"client_id\":\"fixture-client-id\",\"client_secret\":\"fixture-client-secret\"}"
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -754,5 +761,138 @@ run "prod_integration_test_client_absent_output_empty" {
   assert {
     condition     = output.integration_test_app_client_id == ""
     error_message = "integration_test_app_client_id output must be empty string in prod"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Story 16.F1.2 — Google identity provider, domain and OAuth app client
+# ---------------------------------------------------------------------------
+run "google_disabled_creates_nothing" {
+  command = plan
+
+  variables {
+    name        = "knotify-prod-user-pool"
+    environment = "prod"
+  }
+
+  assert {
+    condition     = length(aws_cognito_identity_provider.google) == 0 && length(aws_cognito_user_pool_domain.this) == 0 && length(data.aws_secretsmanager_secret_version.google_oauth) == 0
+    error_message = "domain, identity provider and secret read must be absent when enable_google_idp is false"
+  }
+
+  assert {
+    condition     = output.cognito_domain == ""
+    error_message = "cognito_domain output must be empty when enable_google_idp is false"
+  }
+}
+
+run "google_enabled_identity_provider_maps_only_email_and_sub" {
+  command = plan
+
+  variables {
+    name              = "knotify-dev-user-pool"
+    environment       = "dev"
+    enable_google_idp = true
+  }
+
+  assert {
+    condition     = aws_cognito_identity_provider.google[0].provider_name == "Google" && aws_cognito_identity_provider.google[0].provider_type == "Google"
+    error_message = "identity provider must be named and typed Google"
+  }
+
+  assert {
+    condition     = aws_cognito_identity_provider.google[0].provider_details["authorize_scopes"] == "openid email profile"
+    error_message = "Google scopes must be exactly 'openid email profile'"
+  }
+
+  assert {
+    condition     = aws_cognito_identity_provider.google[0].provider_details["client_id"] == "fixture-client-id"
+    error_message = "client id must come from the Secrets Manager secret"
+  }
+
+  assert {
+    condition     = aws_cognito_identity_provider.google[0].attribute_mapping == tomap({ email = "email", email_verified = "email_verified", username = "sub" })
+    error_message = "attribute mapping must be exactly email, email_verified and username=sub (never names, gender, birthdate or picture)"
+  }
+
+  assert {
+    condition     = data.aws_secretsmanager_secret_version.google_oauth[0].secret_id == "knotify/dev/google-oauth"
+    error_message = "secret id must be knotify/<env>/google-oauth"
+  }
+}
+
+run "google_enabled_domain_prefix_and_output" {
+  command = plan
+
+  variables {
+    name              = "knotify-dev-user-pool"
+    environment       = "dev"
+    enable_google_idp = true
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_domain.this[0].domain == "knotify-dev"
+    error_message = "default domain prefix must be knotify-<env>"
+  }
+
+  assert {
+    condition     = output.cognito_domain == "knotify-dev.auth.eu-central-1.amazoncognito.com"
+    error_message = "cognito_domain output must be the full hosted domain without scheme"
+  }
+}
+
+run "google_enabled_domain_prefix_is_overridable" {
+  command = plan
+
+  variables {
+    name                  = "knotify-dev-user-pool"
+    environment           = "dev"
+    enable_google_idp     = true
+    cognito_domain_prefix = "knotify-dev-2"
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_domain.this[0].domain == "knotify-dev-2"
+    error_message = "cognito_domain_prefix variable must override the default prefix"
+  }
+}
+
+run "google_enabled_app_client_oauth_settings" {
+  command = plan
+
+  variables {
+    name              = "knotify-dev-user-pool"
+    environment       = "dev"
+    enable_google_idp = true
+  }
+
+  assert {
+    condition     = toset(aws_cognito_user_pool_client.app.supported_identity_providers) == toset(["COGNITO", "Google"])
+    error_message = "app client must support COGNITO and Google"
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.app.allowed_oauth_flows_user_pool_client == true && toset(aws_cognito_user_pool_client.app.allowed_oauth_flows) == toset(["code"])
+    error_message = "app client must use the authorization-code flow only"
+  }
+
+  assert {
+    condition     = toset(aws_cognito_user_pool_client.app.allowed_oauth_scopes) == toset(["openid", "email", "profile", "aws.cognito.signin.user.admin"])
+    error_message = "app client scopes must be openid email profile aws.cognito.signin.user.admin"
+  }
+
+  assert {
+    condition     = toset(aws_cognito_user_pool_client.app.callback_urls) == toset(["knotify://callback/"]) && toset(aws_cognito_user_pool_client.app.logout_urls) == toset(["knotify://signout/"])
+    error_message = "callback and logout URLs must be the knotify:// deep links"
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.app.generate_secret == false
+    error_message = "app client must stay a public client (no secret)"
+  }
+
+  assert {
+    condition     = toset(aws_cognito_user_pool_client.app.explicit_auth_flows) == toset(["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"])
+    error_message = "existing SRP login flows must be unchanged"
   }
 }
