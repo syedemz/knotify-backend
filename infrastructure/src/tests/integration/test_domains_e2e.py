@@ -7,13 +7,15 @@ Story 6.7 acceptance criteria — tested here (post-apply against dev):
 
   1. Profile read:
        - A GET /v1/profile/me              → 200, own full profile
-       - A GET /v1/profiles/{B_id}         → 200, B's deck-view profile
+       - A GET /v1/profiles/{B_id}         → 200, view "deck" (no relationship yet)
   2. Profile update:
        - A PATCH /v1/profile/me {job_title: "Engineer"} → 200
        - A GET /v1/profile/me              → 200, job_title == "Engineer"
   3. Friend request send/accept:
        - A POST /v1/friend-requests {toUserId: B} → 201/200, save request_id
+       - A GET /v1/profiles/{B_id}         → 200, view "request" (request pending)
        - B POST /v1/friend-requests/{id}/accept  → 200
+       - A GET /v1/profiles/{B_id}         → 200, view "full" (now friends)
        - A GET /v1/friends                → B present in A's list
        - B GET /v1/friends                → A present in B's list
   4. Bookmark add/list/remove:
@@ -64,6 +66,9 @@ import uuid
 
 import pytest
 
+from .cognito_test_users import create_confirmed_user_with_env_connection
+from .conftest import build_profile_completion_payload
+
 pytestmark = pytest.mark.integration
 
 
@@ -110,6 +115,9 @@ def _mint_user(
     """
     Create and fully profile a test user inline (without the fixture machinery).
 
+    The profile is complete (all 34 fields), because GET /v1/profiles/{userId}
+    only shows a stranger's "deck" view when profile_complete_verified is true.
+
     Returns a dict with: sub, email, password, access_token.
     """
     run_id = str(uuid.uuid4())
@@ -117,13 +125,9 @@ def _mint_user(
     password = f"Kn0tify!Test#{run_id[:8]}"
     username = f"test_{uuid.uuid4().hex[:12]}"
 
-    signup_resp = cognito_client.sign_up(
-        ClientId=integration_client_id,
-        Username=email,
-        Password=password,
+    sub = create_confirmed_user_with_env_connection(
+        cognito_client, user_pool_id=user_pool_id, email=email, password=password,
     )
-    sub = signup_resp["UserSub"]
-    cognito_client.admin_confirm_sign_up(UserPoolId=user_pool_id, Username=email)
 
     auth_resp = cognito_client.admin_initiate_auth(
         UserPoolId=user_pool_id,
@@ -135,14 +139,7 @@ def _mint_user(
 
     patch_resp = http_requests.patch(
         f"https://{distribution_domain}/v1/profile/me",
-        json={
-            "first_name": "Test",
-            "last_name": "User",
-            "sex": sex,
-            "birthday": "2000-01-01",
-            "username": username,
-            "religion": "Other",
-        },
+        json=build_profile_completion_payload(sex=sex, username=username),
         headers=_authed_headers(initial_token, edge_secret),
     )
     assert patch_resp.status_code == 200, (
@@ -265,7 +262,9 @@ def test_given_two_opposite_sex_users_when_full_domain_flow_then_all_lambdas_suc
         # Full profile includes email (not deck-view restricted)
         assert "email" in me_body, "GET /v1/profile/me must return email for own profile"
 
-        # A GET /v1/profiles/{B_id} → 200, B's deck-view profile
+        # A GET /v1/profiles/{B_id} → 200, view "deck": the view for someone with
+        # no relationship (GET /v1/profiles/{userId} is relationship-gated; a
+        # stranger gets the deck fields, and only when B's profile is complete).
         get_b_resp = http_requests.get(
             _api_url(distribution_domain, f"/v1/profiles/{b_id}"),
             headers=_authed_headers(user_a["access_token"], edge_secret),
@@ -279,9 +278,15 @@ def test_given_two_opposite_sex_users_when_full_domain_flow_then_all_lambdas_suc
             f"GET /v1/profiles/{{B_id}} user_id mismatch: expected {b_id!r}, "
             f"got {b_profile_body.get('user_id')!r}"
         )
-        # Deck-view must NOT expose email
+        assert b_profile_body.get("view") == "deck", (
+            f"A stranger must get view 'deck', got {b_profile_body.get('view')!r}"
+        )
+        # Deck-view must NOT expose email or phone number
         assert "email" not in b_profile_body, (
             "GET /v1/profiles/{userId} must NOT include email in deck-view"
+        )
+        assert "phone_number" not in b_profile_body, (
+            "GET /v1/profiles/{userId} must NOT include phone_number in deck-view"
         )
 
         # ==================================================================
@@ -329,6 +334,20 @@ def test_given_two_opposite_sex_users_when_full_domain_flow_then_all_lambdas_suc
             f"{post_fr_resp.json()!r}"
         )
 
+        # With the request pending, B's profile is the "request" view
+        get_b_pending_resp = http_requests.get(
+            _api_url(distribution_domain, f"/v1/profiles/{b_id}"),
+            headers=_authed_headers(user_a["access_token"], edge_secret),
+        )
+        assert get_b_pending_resp.status_code == 200, (
+            f"GET /v1/profiles/{{B_id}} (request pending) returned HTTP "
+            f"{get_b_pending_resp.status_code}: {get_b_pending_resp.text!r}"
+        )
+        assert get_b_pending_resp.json().get("view") == "request", (
+            f"Expected view 'request' while the request is pending, got "
+            f"{get_b_pending_resp.json().get('view')!r}"
+        )
+
         # B accepts
         accept_resp = http_requests.post(
             _api_url(distribution_domain, f"/v1/friend-requests/{request_id_first}/accept"),
@@ -339,6 +358,20 @@ def test_given_two_opposite_sex_users_when_full_domain_flow_then_all_lambdas_suc
             f"{accept_resp.status_code}: {accept_resp.text!r}"
         )
         friendship_seeded = True
+
+        # Now friends: B's profile is the "full" view
+        get_b_friend_resp = http_requests.get(
+            _api_url(distribution_domain, f"/v1/profiles/{b_id}"),
+            headers=_authed_headers(user_a["access_token"], edge_secret),
+        )
+        assert get_b_friend_resp.status_code == 200, (
+            f"GET /v1/profiles/{{B_id}} (friends) returned HTTP "
+            f"{get_b_friend_resp.status_code}: {get_b_friend_resp.text!r}"
+        )
+        assert get_b_friend_resp.json().get("view") == "full", (
+            f"Expected view 'full' for friends, got "
+            f"{get_b_friend_resp.json().get('view')!r}"
+        )
 
         # GET /v1/friends from A → B must be present
         get_friends_a_resp = http_requests.get(
@@ -553,8 +586,8 @@ def test_given_two_opposite_sex_users_when_full_domain_flow_then_all_lambdas_suc
             with aurora_conn.cursor() as cur:
                 cur.execute(
                     "DELETE FROM friend_requests WHERE "
-                    "(requester_id = %s::uuid AND receiver_id = %s::uuid) "
-                    "OR (requester_id = %s::uuid AND receiver_id = %s::uuid)",
+                    "(from_user_id = %s::uuid AND to_user_id = %s::uuid) "
+                    "OR (from_user_id = %s::uuid AND to_user_id = %s::uuid)",
                     (a_id, b_id_td, b_id_td, a_id),
                 )
         except Exception as exc:

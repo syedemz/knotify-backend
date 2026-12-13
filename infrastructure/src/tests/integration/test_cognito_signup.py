@@ -1,14 +1,22 @@
 """
 E2E signup integration test for the Knotify Cognito + Aurora stack.
 
+THIS IS THE ONE INTEGRATION TEST THAT SENDS A VERIFICATION EMAIL.  It keeps the
+real ``sign_up`` path on purpose: it proves that a real sign-up plus
+admin_confirm_sign_up fires the PostConfirmation trigger.  Every other
+integration test creates its users with ``admin_create_user(MessageAction="SUPPRESS")``
+through ``cognito_test_users.py`` and sends no email (the dev pool uses Cognito's
+built-in sender, which has a small account-wide daily limit).  Do not add other
+``sign_up`` calls; ``test_no_signup_calls_outside_the_signup_test.py`` fails on them.
+
 Story 4.6 acceptance criteria — tested here:
 
   AC1  sign_up against the dev User Pool with a unique per-run email
        (knotify-test+<uuid4>@example.com) using boto3 cognito-idp.
-       (Handled by the signed_in_user fixture in conftest.py.)
+       (Handled by the real_signup_user fixture below.)
   AC2  admin_confirm_sign_up fires the post-confirmation trigger, which
        inserts a bootstrap users row in Aurora.
-       (Handled by the signed_in_user fixture in conftest.py.)
+       (Handled by the real_signup_user fixture below.)
   AC3  Query Aurora as master and assert a users row exists with user_id
        matching the Cognito sub.  All profile columns (first_name,
        last_name, sex, birthday, username) are NULL — that is the
@@ -21,11 +29,11 @@ Story 4.6 acceptance criteria — tested here:
   AC5  Teardown: admin_delete_user (Cognito) and DELETE FROM users WHERE
        user_id = '<sub>' (Aurora master credential via Secrets Manager).
        Runs even if the test body raises — handled unconditionally by the
-       signed_in_user fixture in conftest.py.
+       real_signup_user fixture below.
 
-The sign-up / confirm / sign-in / teardown boilerplate is provided by the
-`signed_in_user` fixture in conftest.py (extracted in story 5.7 so it is
-reusable by the phase-5 edge smoke test without duplication).
+The sign-up / confirm / sign-in / teardown boilerplate is the real_signup_user
+fixture below.  The shared signed_in_user fixture in conftest.py no longer signs
+up for real (it creates the user without sending email).
 
 Required environment variables (all mandatory — missing vars produce an
 explicit pytest.skip so the test is clearly marked as skipped rather than
@@ -52,10 +60,93 @@ from __future__ import annotations
 
 import base64
 import json
+import uuid
 
 import pytest
 
+from .cognito_test_users import delete_user
+from .conftest import _aurora_master_conn, _get_aurora_master_creds, _require_env
+
 pytestmark = pytest.mark.integration
+
+
+# ---------------------------------------------------------------------------
+# Real sign-up fixture (sends one verification email per run)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="function")
+def real_signup_user():
+    """
+    Sign up through Cognito's real ``sign_up`` flow, admin-confirm, sign in.
+
+    Yields the same dict shape as the shared signed_in_user fixture.  Teardown
+    removes the Cognito user and the users row, even if the test body raises.
+    """
+    try:
+        import boto3
+        import psycopg2
+    except ImportError:
+        pytest.skip("boto3 or psycopg2 is not installed — live AWS environment required")
+
+    user_pool_id = _require_env("COGNITO_USER_POOL_ID")
+    integration_client_id = _require_env("COGNITO_INTEGRATION_TEST_CLIENT_ID")
+    aurora_host = _require_env("AURORA_HOST")
+    aurora_port = int(_require_env("AURORA_PORT"))
+    aurora_dbname = _require_env("AURORA_DBNAME")
+    master_secret_arn = _require_env("AURORA_MASTER_SECRET_ARN")
+    region = _require_env("AWS_REGION")
+
+    test_run_id = str(uuid.uuid4())
+    test_email = f"knotify-test+{test_run_id}@example.com"
+    test_password = f"Kn0tify!Test#{test_run_id[:8]}"
+
+    cognito_client = boto3.client("cognito-idp", region_name=region)
+    sm_client = boto3.client("secretsmanager", region_name=region)
+
+    master_creds = _get_aurora_master_creds(sm_client, master_secret_arn)
+    aurora_conn = _aurora_master_conn(
+        psycopg2,
+        host=aurora_host,
+        port=aurora_port,
+        dbname=aurora_dbname,
+        username=master_creds["username"],
+        password=master_creds["password"],
+    )
+    cognito_sub: str | None = None
+    try:
+        signup_response = cognito_client.sign_up(
+            ClientId=integration_client_id,
+            Username=test_email,
+            Password=test_password,
+        )
+        cognito_sub = signup_response["UserSub"]
+        cognito_client.admin_confirm_sign_up(UserPoolId=user_pool_id, Username=test_email)
+
+        auth_result = cognito_client.admin_initiate_auth(
+            UserPoolId=user_pool_id,
+            ClientId=integration_client_id,
+            AuthFlow="ADMIN_USER_PASSWORD_AUTH",
+            AuthParameters={"USERNAME": test_email, "PASSWORD": test_password},
+        )["AuthenticationResult"]
+
+        yield {
+            "sub": cognito_sub,
+            "email": test_email,
+            "password": test_password,
+            "id_token": auth_result["IdToken"],
+            "access_token": auth_result["AccessToken"],
+            "refresh_token": auth_result["RefreshToken"],
+            "_aurora_conn": aurora_conn,
+        }
+    finally:
+        delete_user(
+            cognito_client,
+            aurora_conn,
+            user_pool_id=user_pool_id,
+            email=test_email,
+            user_id=cognito_sub,
+        )
+        aurora_conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -97,13 +188,13 @@ def _decode_jwt_payload(token: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def test_given_new_signup_when_confirmed_then_users_row_exists_and_profile_complete_claim_is_false(
-    signed_in_user,
+    real_signup_user,
 ):
     """
-    E2E signup test for story 4.6.
+    E2E signup test for story 4.6.  Sends one real verification email per run.
 
     Given a fresh Cognito signup with a unique per-run email (provided by the
-    signed_in_user fixture), when the user is admin-confirmed (firing the
+    real_signup_user fixture), when the user is admin-confirmed (firing the
     post-confirmation trigger), then:
       - a users row exists in Aurora with user_id = Cognito sub,
       - profile columns (first_name, last_name, sex, birthday, username)
@@ -111,16 +202,16 @@ def test_given_new_signup_when_confirmed_then_users_row_exists_and_profile_compl
       - the id_token and access_token both carry
         custom:profile_complete = "false" (AC4 / brainstorm B1).
 
-    Teardown (AC5) is handled unconditionally by the signed_in_user fixture.
+    Teardown (AC5) is handled unconditionally by the real_signup_user fixture.
     """
     # The fixture already performed sign-up, confirm, sign-in, and opened an
     # Aurora connection as the master user. We only assert behavior here.
 
-    cognito_sub = signed_in_user["sub"]
-    test_email = signed_in_user["email"]
-    id_token = signed_in_user["id_token"]
-    access_token = signed_in_user["access_token"]
-    aurora_conn = signed_in_user["_aurora_conn"]
+    cognito_sub = real_signup_user["sub"]
+    test_email = real_signup_user["email"]
+    id_token = real_signup_user["id_token"]
+    access_token = real_signup_user["access_token"]
+    aurora_conn = real_signup_user["_aurora_conn"]
 
     # ------------------------------------------------------------------
     # AC3 — query Aurora as master and assert the bootstrap users row

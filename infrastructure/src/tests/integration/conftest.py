@@ -6,8 +6,8 @@ docker-compose tests.  They require:
   - A deployed dev Cognito User Pool (stories 4.1–4.5)
   - A deployed dev Aurora cluster with migrations applied (phase 3)
   - AWS credentials in the execution environment with permissions to:
-      cognito-idp: sign_up, admin_confirm_sign_up, admin_initiate_auth,
-                   admin_delete_user
+      cognito-idp: admin_create_user, admin_set_user_password,
+                   admin_initiate_auth, admin_delete_user
       secretsmanager: get_secret_value (aurora master secret)
       ec2+VPC: the test runner must be able to reach the Aurora writer
                endpoint, or else the Aurora endpoint must be temporarily
@@ -39,6 +39,8 @@ import sys
 import uuid
 
 import pytest
+
+from .cognito_test_users import create_confirmed_user, delete_user
 
 
 # ---------------------------------------------------------------------------
@@ -175,9 +177,10 @@ def build_profile_completion_payload(*, sex: str, username: str) -> dict:
 # ---------------------------------------------------------------------------
 # signed_in_user fixture — story 5.7 (extracted from test_cognito_signup.py)
 #
-# Performs the full sign-up + confirm + sign-in dance against the live dev
-# Cognito User Pool.  Yields a dict containing the user's Cognito sub and
-# authentication tokens so any integration test can obtain a valid JWT
+# Creates a confirmed user (admin_create_user with MessageAction=SUPPRESS, so no
+# verification email is sent) and signs in against the live dev Cognito User
+# Pool.  Yields a dict containing the user's Cognito sub and authentication
+# tokens so any integration test can obtain a valid JWT
 # without duplicating the boilerplate.
 #
 # Teardown (in the fixture's finally block) deletes the synthetic Cognito
@@ -255,22 +258,7 @@ def signed_in_user():
     aurora_conn = None
 
     try:
-        # --------------------------------------------------------------
-        # Sign up → confirm → sign in
-        # --------------------------------------------------------------
-        signup_response = cognito_client.sign_up(
-            ClientId=integration_client_id,
-            Username=test_email,
-            Password=test_password,
-        )
-        cognito_sub = signup_response["UserSub"]
-
-        cognito_client.admin_confirm_sign_up(
-            UserPoolId=user_pool_id,
-            Username=test_email,
-        )
-
-        # Open Aurora connection for use by the consuming test.
+        # Open Aurora connection (also used by the consuming test).
         master_creds = _get_aurora_master_creds(sm_client, master_secret_arn)
         aurora_conn = _aurora_master_conn(
             psycopg2,
@@ -279,6 +267,17 @@ def signed_in_user():
             dbname=aurora_dbname,
             username=master_creds["username"],
             password=master_creds["password"],
+        )
+
+        # --------------------------------------------------------------
+        # Create (no email) + insert the users row → sign in
+        # --------------------------------------------------------------
+        cognito_sub = create_confirmed_user(
+            cognito_client,
+            aurora_conn,
+            user_pool_id=user_pool_id,
+            email=test_email,
+            password=test_password,
         )
 
         auth_response = cognito_client.admin_initiate_auth(
@@ -346,24 +345,6 @@ def _teardown_user(
     Errors are printed to stderr but never re-raised — a teardown failure must
     not mask the actual test failure.
     """
-    # Step 1 — Cognito delete
-    try:
-        cognito_client.admin_delete_user(
-            UserPoolId=user_pool_id,
-            Username=test_email,
-        )
-    except cognito_client.exceptions.UserNotFoundException:
-        pass
-    except Exception as exc:
-        print(
-            f"WARN: signed_in_user teardown — admin_delete_user failed: {exc}",
-            file=sys.stderr,
-        )
-
-    # Step 2 — Aurora DELETE
-    if cognito_sub is None:
-        return
-
     fresh_conn_opened = False
     try:
         if aurora_conn is None or aurora_conn.closed:
@@ -377,24 +358,25 @@ def _teardown_user(
                 password=master_creds["password"],
             )
             fresh_conn_opened = True
-
-        with aurora_conn.cursor() as cur:
-            cur.execute(
-                "DELETE FROM users WHERE user_id = %s::uuid",
-                (cognito_sub,),
-            )
     except Exception as exc:
         print(
-            f"WARN: signed_in_user teardown — Aurora DELETE failed for "
-            f"sub={cognito_sub!r}: {exc}",
+            f"WARN: signed_in_user teardown — Aurora reconnect failed: {exc}",
             file=sys.stderr,
+        )
+        aurora_conn = None
+        cognito_sub = None
+
+    try:
+        delete_user(
+            cognito_client,
+            aurora_conn,
+            user_pool_id=user_pool_id,
+            email=test_email,
+            user_id=cognito_sub,
         )
     finally:
         if fresh_conn_opened and aurora_conn is not None:
-            try:
-                aurora_conn.close()
-            except Exception:
-                pass
+            aurora_conn.close()
 
 
 # ---------------------------------------------------------------------------

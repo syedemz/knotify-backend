@@ -60,6 +60,7 @@ import os
 
 import pytest
 
+from .cognito_test_users import create_confirmed_user_with_env_connection
 from .conftest import build_profile_completion_payload
 
 # ---------------------------------------------------------------------------
@@ -213,18 +214,9 @@ def _create_and_complete_user(
     email = f"knotify-test+{run_id}@example.com"
     password = f"Kn0tify!Test#{run_id[:8]}"
 
-    # Sign up
-    signup_resp = cognito_client.sign_up(
-        ClientId=integration_client_id,
-        Username=email,
-        Password=password,
-    )
-    user_sub = signup_resp["UserSub"]
-
-    # Confirm
-    cognito_client.admin_confirm_sign_up(
-        UserPoolId=user_pool_id,
-        Username=email,
+    # Create the confirmed user without sending email
+    user_sub = create_confirmed_user_with_env_connection(
+        cognito_client, user_pool_id=user_pool_id, email=email, password=password,
     )
 
     # First sign-in (tokens without profile_complete yet)

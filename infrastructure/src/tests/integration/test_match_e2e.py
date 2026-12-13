@@ -69,6 +69,8 @@ import uuid
 
 import pytest
 
+from .cognito_test_users import create_confirmed_user_with_env_connection
+
 # ---------------------------------------------------------------------------
 # Marker
 # ---------------------------------------------------------------------------
@@ -343,16 +345,8 @@ def test_given_complete_profile_requester_and_10_candidates_then_search_ordered_
         # ==============================================================
         # Step 1 — Sign up and confirm the requester via Cognito
         # ==============================================================
-        signup_resp = cognito_client.sign_up(
-            ClientId=integration_client_id,
-            Username=requester_email,
-            Password=requester_password,
-        )
-        requester_id = signup_resp["UserSub"]
-
-        cognito_client.admin_confirm_sign_up(
-            UserPoolId=user_pool_id,
-            Username=requester_email,
+        requester_id = create_confirmed_user_with_env_connection(
+            cognito_client, user_pool_id=user_pool_id, email=requester_email, password=requester_password,
         )
 
         # Mint initial tokens (profile_complete = "false" at this point)

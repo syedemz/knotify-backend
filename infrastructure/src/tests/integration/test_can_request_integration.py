@@ -40,6 +40,8 @@ import uuid
 
 import pytest
 
+from .cognito_test_users import create_confirmed_user_with_env_connection
+
 pytestmark = pytest.mark.integration
 
 
@@ -99,13 +101,9 @@ def _mint_completed_user(
     password = f"Kn0tify!Test#{run_id[:8]}"
     username = f"test_{uuid.uuid4().hex[:12]}"
 
-    signup_resp = cognito_client.sign_up(
-        ClientId=integration_client_id,
-        Username=email,
-        Password=password,
+    sub = create_confirmed_user_with_env_connection(
+        cognito_client, user_pool_id=user_pool_id, email=email, password=password,
     )
-    sub = signup_resp["UserSub"]
-    cognito_client.admin_confirm_sign_up(UserPoolId=user_pool_id, Username=email)
 
     auth_resp = cognito_client.admin_initiate_auth(
         UserPoolId=user_pool_id,

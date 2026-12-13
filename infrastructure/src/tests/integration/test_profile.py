@@ -10,7 +10,7 @@ Story 6.1 acceptance criteria — tested here (post-apply against dev):
                HTTP 404 (RLS hides same-sex rows)
   AC-BY-ID     GET /v1/profiles/{userId} by Male returns deck-view fields only
   AC-IMMUTABLE PATCH /v1/profile/me attempting to change 'sex' returns HTTP 400
-               with {"error": "immutable_field", "fields": ["sex"]}
+               with {"code": "immutable_field", "field": "sex"}
   AC-IDEMPOTENT PATCH /v1/profile/me re-sending the existing first_name returns
                HTTP 200 (idempotent no-op)
 
@@ -235,7 +235,8 @@ class TestProfileRoutes:
         """
         AC-IMMUTABLE: Attempting to change 'sex' (an already-set immutable field)
         via PATCH /v1/profile/me returns HTTP 400 with:
-            {"error": "immutable_field", "fields": ["sex"]}
+            {"code": "immutable_field", "field": "sex"}
+        (the shape the profile Lambda has returned since phase 15).
         """
         try:
             import requests
@@ -255,11 +256,11 @@ class TestProfileRoutes:
             f"{response.status_code}: {response.text}"
         )
         body = response.json()
-        assert body.get("error") == "immutable_field", (
-            f"Expected error='immutable_field' but got {body.get('error')!r}"
+        assert body.get("code") == "immutable_field", (
+            f"Expected code='immutable_field' but got {body.get('code')!r}"
         )
-        assert "sex" in body.get("fields", []), (
-            f"Expected 'sex' in fields but got {body.get('fields')!r}"
+        assert body.get("field") == "sex", (
+            f"Expected field='sex' but got {body.get('field')!r}"
         )
 
     def test_given_user_when_patch_resends_existing_first_name_then_200_returned(
