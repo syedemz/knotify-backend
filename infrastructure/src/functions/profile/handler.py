@@ -56,7 +56,7 @@ Story 16.F2.4: PATCH no longer accepts chosen_profile_avatar or photo_url (they
   imported into user_photos in the background (see legacy_photo_import.py).
 
 Dependencies (Lambda layers):
-  - knotify_obs: init_logger, with_edge_secret, reference_enums
+  - knotify_obs: init_logger, with_edge_secret, resolve_cognito_username, reference_enums
   - knotify_db:  get_connection, rls_context, encode_prefs
   - boto3: cognito-idp client, lambda client, and s3 client
 """
@@ -75,7 +75,12 @@ import knotify_db
 import legacy_photo_import as legacy_photos
 import psycopg2.extras
 from knotify_db import encode_prefs
-from knotify_obs import init_logger, photo_visibility, with_edge_secret
+from knotify_obs import (
+    init_logger,
+    photo_visibility,
+    resolve_cognito_username,
+    with_edge_secret,
+)
 from knotify_obs.reference_enums import (
     ALLOWED_COUNTRIES,
     ALLOWED_DISTRICTS,
@@ -812,9 +817,20 @@ def _write_cognito_profile_complete(user_id: str, sex: str | None = None) -> Non
 
     try:
         client = boto3.client("cognito-idp")
+        # The Cognito username equals the sub only for native accounts; a Google
+        # account is `Google_<id>`. Runs once per user (the false->true flip).
+        cognito_username = resolve_cognito_username(
+            _USER_POOL_ID, user_id, client=client
+        )
+        if cognito_username is None:
+            logger.warning(
+                "cognito_profile_complete_user_not_found",
+                extra={"user_id": user_id},
+            )
+            return
         client.admin_update_user_attributes(
             UserPoolId=_USER_POOL_ID,
-            Username=user_id,
+            Username=cognito_username,
             UserAttributes=attributes,
         )
         logger.info(

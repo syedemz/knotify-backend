@@ -170,6 +170,10 @@ resource "aws_cognito_user_pool" "this" {
   lambda_config {
     post_confirmation = var.post_confirmation_lambda_arn
 
+    # Phase 16 F1.3 - safe Google account linking. Runs on sign-up only (never on
+    # login, token refresh or password reset). Adding it is an in-place pool update.
+    pre_sign_up = var.pre_sign_up_lambda_arn
+
     # Story 4.4 — V2 PreTokenGeneration trigger.
     # lambda_version MUST be "V2_0"; the V1 pre_token_generation field is
     # explicitly forbidden (it cannot coexist with V2 and would silently
@@ -244,6 +248,21 @@ resource "aws_lambda_permission" "cognito_pre_token_generation_invoke" {
   statement_id  = "AllowCognitoInvokePreTokenGeneration"
   action        = "lambda:InvokeFunction"
   function_name = var.pre_token_generation_lambda_arn
+  principal     = "cognito-idp.amazonaws.com"
+  source_arn    = aws_cognito_user_pool.this.arn
+}
+
+# ---------------------------------------------------------------------------
+# Lambda invoke permission - phase 16 story F1.3
+#
+# Lets cognito-idp.amazonaws.com invoke the pre-sign-up Lambda, scoped to this
+# User Pool only (confused-deputy protection), like the two triggers above.
+# ---------------------------------------------------------------------------
+
+resource "aws_lambda_permission" "cognito_pre_sign_up_invoke" {
+  statement_id  = "AllowCognitoInvokePreSignUp"
+  action        = "lambda:InvokeFunction"
+  function_name = var.pre_sign_up_lambda_arn
   principal     = "cognito-idp.amazonaws.com"
   source_arn    = aws_cognito_user_pool.this.arn
 }

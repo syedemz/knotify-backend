@@ -11,7 +11,10 @@ Design decisions:
   - Email is the only required field; missing email → log + return without insert.
   - Optional fields (first_name, last_name, sex, birthday) are NULL when absent.
     Profile completion (phase 6) fills them in.
-  - DB errors on the INSERT path are logged and swallowed — Cognito does NOT
+  - Federated users (username Google_<id>): given_name, family_name and gender
+    are ignored (phase 16 F1.3).
+  - DB errors on the INSERT path are logged (message db_insert_failed, which a
+    CloudWatch alarm watches) and swallowed — Cognito does NOT
     roll back the signup on trigger failure (the user is already confirmed).
   - DB_SECRET_NAME is the friendly name of the Secrets Manager secret that holds
     the app_user credential. boto3 resolves by name (not ARN wildcard).
@@ -57,6 +60,8 @@ _GENDER_MAP: dict[str, str] = {
     "female": "Female",
     "Female": "Female",
 }
+
+_FEDERATED_PREFIXES = ("Google_",)
 
 _INSERT_SQL = """
 INSERT INTO users (user_id, email, first_name, last_name, sex, birthday)
@@ -159,9 +164,13 @@ def handler(event: dict, context: object) -> dict:
         )
         return event
 
-    first_name: str | None = attrs.get("given_name") or None
-    last_name: str | None = attrs.get("family_name") or None
-    sex: str | None = _normalize_gender(attrs.get("gender"))
+    # Second guard for Google users: the Cognito attribute mapping already omits
+    # names and gender (names are write-once in users; gender feeds the RLS
+    # claim), so they should never arrive.  Ignore them if they ever do.
+    federated = str(event.get("userName", "")).startswith(_FEDERATED_PREFIXES)
+    first_name: str | None = None if federated else attrs.get("given_name") or None
+    last_name: str | None = None if federated else attrs.get("family_name") or None
+    sex: str | None = None if federated else _normalize_gender(attrs.get("gender"))
     birthday: datetime.date | None = _parse_birthdate(attrs.get("birthdate"))
 
     try:

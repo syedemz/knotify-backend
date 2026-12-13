@@ -27,6 +27,13 @@ mock_provider "aws" {
       name   = "eu-central-1"
     }
   }
+
+  # Fixture only; the real values live in Secrets Manager and are never in the repo.
+  mock_data "aws_secretsmanager_secret_version" {
+    defaults = {
+      secret_string = "{\"client_id\":\"fixture-client-id\",\"client_secret\":\"fixture-client-secret\"}"
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -41,6 +48,7 @@ mock_provider "aws" {
 variables {
   post_confirmation_lambda_arn    = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-post-confirmation-sentinel"
   pre_token_generation_lambda_arn = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-token-generation-sentinel"
+  pre_sign_up_lambda_arn          = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-sign-up-sentinel"
 }
 
 # ---------------------------------------------------------------------------
@@ -754,5 +762,201 @@ run "prod_integration_test_client_absent_output_empty" {
   assert {
     condition     = output.integration_test_app_client_id == ""
     error_message = "integration_test_app_client_id output must be empty string in prod"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Story 16.F1.2 — Google identity provider, domain and OAuth app client
+# ---------------------------------------------------------------------------
+run "google_disabled_creates_nothing" {
+  command = plan
+
+  variables {
+    name        = "knotify-prod-user-pool"
+    environment = "prod"
+  }
+
+  assert {
+    condition     = length(aws_cognito_identity_provider.google) == 0 && length(aws_cognito_user_pool_domain.this) == 0 && length(data.aws_secretsmanager_secret_version.google_oauth) == 0
+    error_message = "domain, identity provider and secret read must be absent when enable_google_idp is false"
+  }
+
+  assert {
+    condition     = output.cognito_domain == ""
+    error_message = "cognito_domain output must be empty when enable_google_idp is false"
+  }
+}
+
+run "google_enabled_identity_provider_maps_only_email_and_sub" {
+  command = plan
+
+  variables {
+    name              = "knotify-dev-user-pool"
+    environment       = "dev"
+    enable_google_idp = true
+  }
+
+  assert {
+    condition     = aws_cognito_identity_provider.google[0].provider_name == "Google" && aws_cognito_identity_provider.google[0].provider_type == "Google"
+    error_message = "identity provider must be named and typed Google"
+  }
+
+  assert {
+    condition     = aws_cognito_identity_provider.google[0].provider_details["authorize_scopes"] == "openid email profile"
+    error_message = "Google scopes must be exactly 'openid email profile'"
+  }
+
+  assert {
+    condition     = aws_cognito_identity_provider.google[0].provider_details["client_id"] == "fixture-client-id"
+    error_message = "client id must come from the Secrets Manager secret"
+  }
+
+  assert {
+    condition     = aws_cognito_identity_provider.google[0].attribute_mapping == tomap({ email = "email", email_verified = "email_verified", username = "sub" })
+    error_message = "attribute mapping must be exactly email, email_verified and username=sub (never names, gender, birthdate or picture)"
+  }
+
+  assert {
+    condition     = data.aws_secretsmanager_secret_version.google_oauth[0].secret_id == "knotify/dev/google-oauth"
+    error_message = "secret id must be knotify/<env>/google-oauth"
+  }
+}
+
+run "google_enabled_domain_prefix_and_output" {
+  command = plan
+
+  variables {
+    name              = "knotify-dev-user-pool"
+    environment       = "dev"
+    enable_google_idp = true
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_domain.this[0].domain == "knotify-dev"
+    error_message = "default domain prefix must be knotify-<env>"
+  }
+
+  assert {
+    condition     = output.cognito_domain == "knotify-dev.auth.eu-central-1.amazoncognito.com"
+    error_message = "cognito_domain output must be the full hosted domain without scheme"
+  }
+}
+
+run "google_enabled_domain_prefix_is_overridable" {
+  command = plan
+
+  variables {
+    name                  = "knotify-dev-user-pool"
+    environment           = "dev"
+    enable_google_idp     = true
+    cognito_domain_prefix = "knotify-dev-2"
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_domain.this[0].domain == "knotify-dev-2"
+    error_message = "cognito_domain_prefix variable must override the default prefix"
+  }
+}
+
+run "google_enabled_app_client_oauth_settings" {
+  command = plan
+
+  variables {
+    name              = "knotify-dev-user-pool"
+    environment       = "dev"
+    enable_google_idp = true
+  }
+
+  assert {
+    condition     = toset(aws_cognito_user_pool_client.app.supported_identity_providers) == toset(["COGNITO", "Google"])
+    error_message = "app client must support COGNITO and Google"
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.app.allowed_oauth_flows_user_pool_client == true && toset(aws_cognito_user_pool_client.app.allowed_oauth_flows) == toset(["code"])
+    error_message = "app client must use the authorization-code flow only"
+  }
+
+  assert {
+    condition     = toset(aws_cognito_user_pool_client.app.allowed_oauth_scopes) == toset(["openid", "email", "profile", "aws.cognito.signin.user.admin"])
+    error_message = "app client scopes must be openid email profile aws.cognito.signin.user.admin"
+  }
+
+  assert {
+    condition     = toset(aws_cognito_user_pool_client.app.callback_urls) == toset(["knotify://callback/"]) && toset(aws_cognito_user_pool_client.app.logout_urls) == toset(["knotify://signout/"])
+    error_message = "callback and logout URLs must be the knotify:// deep links"
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.app.generate_secret == false
+    error_message = "app client must stay a public client (no secret)"
+  }
+
+  assert {
+    condition     = toset(aws_cognito_user_pool_client.app.explicit_auth_flows) == toset(["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"])
+    error_message = "existing SRP login flows must be unchanged"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Phase 16 F1.3: pre_sign_up trigger
+# ---------------------------------------------------------------------------
+run "lambda_config_has_pre_sign_up_and_keeps_the_existing_triggers" {
+  command = plan
+
+  variables {
+    name                            = "knotify-test-user-pool"
+    environment                     = "test"
+    post_confirmation_lambda_arn    = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-post-confirmation-dev"
+    pre_token_generation_lambda_arn = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-token-generation-dev"
+    pre_sign_up_lambda_arn          = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-sign-up-dev"
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool.this.lambda_config[0].pre_sign_up == "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-sign-up-dev"
+    error_message = "lambda_config.pre_sign_up must equal var.pre_sign_up_lambda_arn"
+  }
+  assert {
+    condition     = aws_cognito_user_pool.this.lambda_config[0].post_confirmation == "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-post-confirmation-dev"
+    error_message = "post_confirmation trigger must stay wired"
+  }
+  assert {
+    condition     = aws_cognito_user_pool.this.lambda_config[0].pre_token_generation_config[0].lambda_arn == "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-token-generation-dev" && aws_cognito_user_pool.this.lambda_config[0].pre_token_generation_config[0].lambda_version == "V2_0"
+    error_message = "pre_token_generation V2_0 trigger must stay wired"
+  }
+}
+
+run "lambda_permission_pre_sign_up_cognito_principal_and_pool_source_arn" {
+  command = plan
+
+  variables {
+    name                   = "knotify-test-user-pool"
+    environment            = "test"
+    pre_sign_up_lambda_arn = "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-sign-up-dev"
+  }
+
+  override_resource {
+    target          = aws_cognito_user_pool.this
+    override_during = plan
+    values = {
+      arn = "arn:aws:cognito-idp:eu-central-1:123456789012:userpool/eu-central-1_TestPoolId"
+    }
+  }
+
+  assert {
+    condition     = aws_lambda_permission.cognito_pre_sign_up_invoke.principal == "cognito-idp.amazonaws.com"
+    error_message = "principal must be cognito-idp.amazonaws.com"
+  }
+  assert {
+    condition     = aws_lambda_permission.cognito_pre_sign_up_invoke.action == "lambda:InvokeFunction"
+    error_message = "action must be lambda:InvokeFunction"
+  }
+  assert {
+    condition     = aws_lambda_permission.cognito_pre_sign_up_invoke.function_name == "arn:aws:lambda:eu-central-1:123456789012:function:knotify-cognito-pre-sign-up-dev"
+    error_message = "permission must target the pre-sign-up Lambda"
+  }
+  assert {
+    condition     = aws_lambda_permission.cognito_pre_sign_up_invoke.source_arn == "arn:aws:cognito-idp:eu-central-1:123456789012:userpool/eu-central-1_TestPoolId"
+    error_message = "source_arn must be scoped to the user pool"
   }
 }

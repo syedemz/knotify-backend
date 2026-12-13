@@ -1,0 +1,4 @@
+# cognito_pre_sign_up Lambda runtime dependencies
+#
+# boto3 is provided by the Lambda runtime. aws-lambda-powertools and knotify_obs
+# (init_logger) come from the observability layer. No database access.

@@ -27,10 +27,10 @@ terraform {
 # Architecture: ARM64 (Graviton2) — consistent with all other Lambda functions.
 # Timeout: 30s — Cognito AdminDisableUser / AdminDeleteUser are fast API calls;
 # 30s is generous headroom for retries.
-# Memory: 128 MB — minimal boto3 workload, no layers.
-# No layers: this Lambda only needs boto3 (bundled in the Lambda runtime).
-#   It does NOT connect to Aurora or DynamoDB and does NOT need knotify_db
-#   or knotify_obs.
+# Memory: 128 MB — minimal boto3 workload.
+# Layers: only the observability layer (knotify_obs.resolve_cognito_username,
+#   phase 16 F1.1).  It does NOT connect to Aurora or DynamoDB and does NOT
+#   need knotify_db.
 # ---------------------------------------------------------------------------
 
 module "lambda" {
@@ -43,6 +43,7 @@ module "lambda" {
   architectures = ["arm64"]
   timeout       = 30
   memory_size   = 128
+  layers        = var.layers
 
   # No vpc_config — Lambda runs OUTSIDE the VPC (see placement note above).
 

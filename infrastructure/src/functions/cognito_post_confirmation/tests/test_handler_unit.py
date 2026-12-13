@@ -491,5 +491,61 @@ class TestHandlerUsesSubForUserId(unittest.TestCase):
         self.assertEqual(params[0], "the-canonical-sub-uuid")
 
 
+class TestHandlerFederatedUsername(unittest.TestCase):
+    """
+    Phase 16 F1.3: for a federated username (Google_<id>) given_name, family_name
+    and gender are ignored as a second guard behind the Cognito attribute
+    mapping.  Native users are unchanged.
+    """
+
+    def _make_mock_conn(self):
+        cur = MagicMock()
+        conn = MagicMock()
+        conn.cursor.return_value.__enter__ = MagicMock(return_value=cur)
+        conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        return conn, cur
+
+    def test_given_google_username_when_handler_then_names_and_sex_are_none(self):
+        import handler as h
+
+        conn, cur = self._make_mock_conn()
+        event = _make_cognito_event(sub="g-sub", email="g@example.com")
+        event["userName"] = "Google_113456789012345678901"
+
+        with patch.object(h, "_get_conn", return_value=conn):
+            h.handler(event, {})
+
+        params = cur.execute.call_args[0][1]
+        self.assertEqual(params[:2], ("g-sub", "g@example.com"))
+        self.assertEqual(params[2:5], (None, None, None))
+
+    def test_given_native_username_when_handler_then_names_and_sex_are_kept(self):
+        import handler as h
+
+        conn, cur = self._make_mock_conn()
+        event = _make_cognito_event(sub="n-sub", email="n@example.com")
+
+        with patch.object(h, "_get_conn", return_value=conn):
+            h.handler(event, {})
+
+        params = cur.execute.call_args[0][1]
+        self.assertEqual(params[2:5], ("Alice", "Smith", "Female"))
+
+
+class TestDbInsertFailedLogContract(unittest.TestCase):
+    """The CloudWatch alarm filters on the message db_insert_failed (modules/log_event_alarm)."""
+
+    def test_given_db_error_when_handler_then_logs_error_with_message_db_insert_failed(self):
+        import handler as h
+
+        event = _make_cognito_event(sub="s", email="e@example.com")
+        with patch.object(h, "_get_conn", side_effect=RuntimeError("down")), patch.object(
+            h, "logger"
+        ) as log:
+            h.handler(event, {})
+
+        self.assertEqual(log.error.call_args[0][0], "db_insert_failed")
+
+
 if __name__ == "__main__":
     unittest.main()

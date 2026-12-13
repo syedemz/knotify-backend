@@ -330,3 +330,33 @@ def test_given_event_missing_email_when_handler_invoked_then_no_insert_and_retur
     assert count == 0, (
         f"Expected 0 rows when email is missing, found {count}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 16 F1.3: federated username ignores names and gender
+# ---------------------------------------------------------------------------
+
+def test_given_google_username_when_handler_invoked_then_names_and_sex_not_stored(
+    db_with_migrations,
+):
+    sub = str(uuid.uuid4())
+    event = _make_event(
+        sub=sub,
+        email=f"{sub}@google.example.com",
+        given_name="Gina",
+        family_name="Google",
+        gender="female",
+        birthdate=None,
+    )
+    event["userName"] = "Google_113456789012345678901"
+
+    try:
+        _invoke_handler(event)
+
+        row = _fetch_user_row(sub)
+        assert row is not None
+        assert row["first_name"] is None
+        assert row["last_name"] is None
+        assert row["sex"] is None
+    finally:
+        _delete_user(sub)

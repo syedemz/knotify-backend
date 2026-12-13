@@ -52,6 +52,10 @@ _HANDLER_DIR = os.path.normpath(
 )
 
 
+_NATIVE_SUB = "0b9f2a4e-3c1d-4e5f-8a7b-9c0d1e2f3a4b"
+_GOOGLE_SUB = "5d6e7f80-91a2-4b3c-8d4e-5f6071829304"
+
+
 def _import_handler() -> ModuleType:
     """Import the profile handler module (not cached across tests)."""
     spec = importlib.util.spec_from_file_location(
@@ -666,10 +670,11 @@ class TestCognitoAttributeWriteAfterCommit:
         custom:profile_complete = "true" on the correct user pool.
         """
         mod = _import_handler()
-        user_id = "user-sub-1234"
+        user_id = _NATIVE_SUB
         fake_conn, desc, _ = self._make_fake_conn_for_flip(user_id, "Male")
 
         mock_cognito = MagicMock()
+        mock_cognito.list_users.return_value = {"Users": [{"Username": user_id}]}
 
         # PATCH body with all 34 required fields (supply a subset that together
         # with the DB row makes it complete; the DB row fixture supplies the rest)
@@ -694,6 +699,11 @@ class TestCognitoAttributeWriteAfterCommit:
 
         assert response["statusCode"] == 200
         mock_b3_client.assert_called_once_with("cognito-idp")
+        mock_cognito.list_users.assert_called_once_with(
+            UserPoolId="eu-central-1_TESTPOOL",
+            Filter=f'sub = "{user_id}"',
+            Limit=1,
+        )
         # Hotfix user-sex-jwt-propagation: the call now bundles the standard
         # `gender` attribute alongside custom:profile_complete so the
         # pre-token-gen Lambda has a value to read on next sign-in / refresh.
@@ -705,6 +715,62 @@ class TestCognitoAttributeWriteAfterCommit:
                 {"Name": "gender", "Value": "Male"},
             ],
         )
+
+    def _patch_completing_profile(self, mod, user_id, mock_cognito):
+        fake_conn, _, _ = self._make_fake_conn_for_flip(user_id, "Female")
+        event = _make_event(
+            "PATCH",
+            "/v1/profile/me",
+            body={"job_title": "Engineer"},
+            user_sub=user_id,
+            user_sex="Female",
+        )
+        with (
+            patch.object(mod, "_get_conn", return_value=fake_conn),
+            patch.object(mod, "_USER_POOL_ID", "eu-central-1_TESTPOOL"),
+            patch.dict(os.environ, {
+                "EDGE_SECRET": _EDGE_SECRET,
+                "DB_SECRET_NAME": "test",
+            }),
+            patch.object(mod.boto3, "client", return_value=mock_cognito),
+        ):
+            return mod.handler(event, None)
+
+    def test_given_google_user_when_profile_completes_then_update_uses_google_username(self):
+        """The sub is not the Cognito username of a Google account."""
+        mod = _import_handler()
+        mock_cognito = MagicMock()
+        mock_cognito.list_users.return_value = {
+            "Users": [{"Username": "Google_113456789012345678901"}]
+        }
+
+        response = self._patch_completing_profile(mod, _GOOGLE_SUB, mock_cognito)
+
+        assert response["statusCode"] == 200
+        kwargs = mock_cognito.admin_update_user_attributes.call_args.kwargs
+        assert kwargs["Username"] == "Google_113456789012345678901"
+
+    def test_given_sub_unknown_to_cognito_when_profile_completes_then_no_update_and_200(self):
+        mod = _import_handler()
+        mock_cognito = MagicMock()
+        mock_cognito.list_users.return_value = {"Users": []}
+
+        response = self._patch_completing_profile(mod, _NATIVE_SUB, mock_cognito)
+
+        assert response["statusCode"] == 200
+        mock_cognito.admin_update_user_attributes.assert_not_called()
+
+    def test_given_malformed_sub_when_profile_completes_then_cognito_never_called_and_200(self):
+        mod = _import_handler()
+        mock_cognito = MagicMock()
+
+        response = self._patch_completing_profile(
+            mod, 'x" or username ^= "Google', mock_cognito
+        )
+
+        assert response["statusCode"] == 200
+        mock_cognito.list_users.assert_not_called()
+        mock_cognito.admin_update_user_attributes.assert_not_called()
 
     def test_given_profile_already_complete_when_patch_then_cognito_not_called(self):
         """
