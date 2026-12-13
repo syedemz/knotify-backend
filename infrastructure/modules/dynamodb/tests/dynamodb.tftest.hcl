@@ -1045,3 +1045,57 @@ run "account_deletion_audit_tags" {
     error_message = "account_deletion_audit Project tag must be knotify"
   }
 }
+
+# ---------------------------------------------------------------------------
+# NewsArticles table — story 16.F5.1
+# AC: on-demand, PK category, SK sort_key, TTL on `ttl`
+# ---------------------------------------------------------------------------
+run "news_articles_key_schema_billing_and_ttl" {
+  command = plan
+
+  variables {
+    environment                    = "dev"
+    point_in_time_recovery_enabled = false
+    deletion_protection_enabled    = false
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.news_articles.name == "NewsArticles"
+    error_message = "table must be named NewsArticles"
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.news_articles.billing_mode == "PAY_PER_REQUEST"
+    error_message = "NewsArticles must be on-demand"
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.news_articles.hash_key == "category" && aws_dynamodb_table.news_articles.range_key == "sort_key"
+    error_message = "NewsArticles keys must be category (hash) and sort_key (range)"
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.news_articles.ttl[0].attribute_name == "ttl" && aws_dynamodb_table.news_articles.ttl[0].enabled == true
+    error_message = "NewsArticles TTL must be enabled on the ttl attribute"
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.news_articles.server_side_encryption[0].enabled == true
+    error_message = "NewsArticles must be encrypted at rest"
+  }
+}
+
+run "news_articles_is_protected_in_prod" {
+  command = plan
+
+  variables {
+    environment                    = "prod"
+    point_in_time_recovery_enabled = true
+    deletion_protection_enabled    = true
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.news_articles.deletion_protection_enabled == true
+    error_message = "NewsArticles must have deletion protection in prod"
+  }
+}

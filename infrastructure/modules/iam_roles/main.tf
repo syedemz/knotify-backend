@@ -2213,6 +2213,52 @@ resource "aws_iam_role_policy" "photos_writer_self_invoke" {
 }
 
 # ===========================================================================
+# Role: news_ingest (story 16.F5.1)
+#
+# For the news_ingest Lambda (hourly EventBridge schedule): reads the reviewed
+# feed list shipped inside the function, fetches feeds and article pages from
+# the public internet, and writes articles to the NewsArticles table.
+#
+# OUTSIDE the VPC: it needs the internet and uses no database. Basic execution
+# (CloudWatch Logs) is enough. Per-feed metrics are CloudWatch Embedded Metric
+# Format log lines, so the role needs no cloudwatch:PutMetricData.
+#
+# DynamoDB, NewsArticles only:
+#   dynamodb:Query   - the URLs already stored for a category (dedupe)
+#   dynamodb:PutItem - write a new article
+# ===========================================================================
+
+resource "aws_iam_role" "news_ingest" {
+  name               = "knotify-${var.environment}-news-ingest"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "news_ingest_basic_execution" {
+  role       = aws_iam_role.news_ingest.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "news_ingest_dynamodb" {
+  statement {
+    sid    = "NewsArticlesQueryAndPut"
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+    ]
+    resources = [
+      var.news_articles_table_arn != "" ? var.news_articles_table_arn : "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/NewsArticles",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "news_ingest_dynamodb" {
+  name   = "news-ingest-dynamodb"
+  role   = aws_iam_role.news_ingest.name
+  policy = data.aws_iam_policy_document.news_ingest_dynamodb.json
+}
+
+# ===========================================================================
 # Role: notifications_reader (story 15.F2.2)
 #
 # Also reads the app_user Postgres credential (secretsmanager:GetSecretValue)

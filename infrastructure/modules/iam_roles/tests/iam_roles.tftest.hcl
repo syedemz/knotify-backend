@@ -2455,3 +2455,76 @@ run "only_uploads_writer_references_the_identity_document_bucket" {
     error_message = "photos_writer must have no access to the identity-document bucket"
   }
 }
+
+# ---------------------------------------------------------------------------
+# news_ingest role tests — story 16.F5.1
+# ---------------------------------------------------------------------------
+
+run "news_ingest_role_has_basic_execution_only_and_no_vpc_access" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.news_ingest_basic_execution.policy_arn == "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+    error_message = "news_ingest must attach AWSLambdaBasicExecutionRole (it runs outside the VPC)"
+  }
+}
+
+run "news_ingest_can_only_query_and_put_on_the_news_table" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    news_articles_table_arn       = "arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.news_ingest_dynamodb.statement) == 1
+      && one(data.aws_iam_policy_document.news_ingest_dynamodb.statement).actions == toset(["dynamodb:Query", "dynamodb:PutItem"])
+      && one(data.aws_iam_policy_document.news_ingest_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"])
+    )
+    error_message = "news_ingest may only Query and PutItem on exactly the NewsArticles table ARN"
+  }
+}
+
+run "news_ingest_table_falls_back_to_the_exact_table_name_not_a_wildcard" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  assert {
+    condition     = one(data.aws_iam_policy_document.news_ingest_dynamodb.statement).resources == toset(["arn:aws:dynamodb:eu-central-1:123456789012:table/NewsArticles"])
+    error_message = "without an explicit ARN the role must still name the table, never use a wildcard"
+  }
+}
+
+run "role_arns_output_contains_news_ingest" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+  }
+
+  override_resource {
+    target = aws_iam_role.news_ingest
+    values = {
+      arn = "arn:aws:iam::123456789012:role/knotify-test-news-ingest"
+    }
+    override_during = plan
+  }
+
+  assert {
+    condition     = output.role_arns["news_ingest"] == "arn:aws:iam::123456789012:role/knotify-test-news-ingest"
+    error_message = "role_arns[news_ingest] must be wired to aws_iam_role.news_ingest.arn"
+  }
+}

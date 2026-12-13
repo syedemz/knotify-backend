@@ -205,3 +205,9 @@ variable "identity_documents_kms_key_arn" {
   type        = string
   default     = ""
 }
+
+variable "news_articles_table_arn" {
+  description = "ARN of the NewsArticles DynamoDB table (story 16.F5.1). Scopes the news_ingest role's PutItem and Query. Pass module.dynamodb.news_articles_arn from each environment root module. Empty falls back to the table's ARN built from the current account and region."
+  type        = string
+  default     = ""
+}

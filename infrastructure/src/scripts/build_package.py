@@ -20,9 +20,10 @@ What it does:
   3. If src-root/functions/<func>/requirements.txt exists, strips any
      layer-provided package from it and pip-installs the remainder into
      a temporary staging directory (build-dir/<func>/).
-  4. Copies all *.py source files from src-root/functions/<func>/ into
-     the staging directory, excluding the tests/ subdirectory and
-     __pycache__ directories.
+  4. Copies all *.py source files and *.json data files from
+     src-root/functions/<func>/ into the staging directory, excluding the
+     tests/ subdirectory and __pycache__ directories. (news_ingest reads its
+     reviewed feed list news_feeds.json at runtime.)
   5. For each --include-dir SRC:DEST[:REGEX] argument, copies matching
      files from SRC into build-dir/<func>/DEST/.  REGEX defaults to
      match all files when omitted.  Used by db_migrator to bundle
@@ -266,8 +267,10 @@ def build(
     # ------------------------------------------------------------------
     # Copy Python source files (excluding tests/ and __pycache__)
     # ------------------------------------------------------------------
-    print("[build_package]   Copying source files (excluding tests/) ...")
-    for src_file in sorted(func_dir.rglob("*.py")):
+    print("[build_package]   Copying source and data files (excluding tests/) ...")
+    for src_file in sorted(func_dir.rglob("*")):
+        if src_file.suffix not in (".py", ".json"):
+            continue
         relative = src_file.relative_to(func_dir)
         parts = relative.parts
         # Exclude tests/ and __pycache__

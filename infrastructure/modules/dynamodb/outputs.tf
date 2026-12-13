@@ -82,3 +82,13 @@ output "account_deletion_audit_table_name" {
   description = "Name of the account_deletion_audit DynamoDB table"
   value       = aws_dynamodb_table.account_deletion_audit.name
 }
+
+output "news_articles_table_name" {
+  description = "Name of the NewsArticles DynamoDB table (story 16.F5.1)"
+  value       = aws_dynamodb_table.news_articles.name
+}
+
+output "news_articles_arn" {
+  description = "ARN of the NewsArticles DynamoDB table - consumed by the news_ingest IAM role (story 16.F5.1) and the news reader (story 16.F5.2)"
+  value       = aws_dynamodb_table.news_articles.arn
+}

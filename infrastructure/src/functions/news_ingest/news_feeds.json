@@ -1,0 +1,158 @@
+[
+  {
+    "name": "Greater Kashmir",
+    "url": "https://www.greaterkashmir.com/rss",
+    "category": "kashmir",
+    "enabled": true
+  },
+  {
+    "name": "Rising Kashmir",
+    "url": "https://risingkashmir.com/rss",
+    "category": "kashmir",
+    "enabled": true
+  },
+  {
+    "name": "Kashmir Life",
+    "url": "https://kashmirlife.net/feed/",
+    "category": "kashmir",
+    "enabled": true
+  },
+  {
+    "name": "Kashmir Reader",
+    "url": "https://kashmirreader.com/feed/",
+    "category": "kashmir",
+    "enabled": true
+  },
+  {
+    "name": "Kashmir Images",
+    "url": "https://thekashmirimages.com/feed/",
+    "category": "kashmir",
+    "enabled": true
+  },
+  {
+    "name": "The Kashmir Monitor",
+    "url": "https://www.thekashmirmonitor.net/feed/",
+    "category": "kashmir",
+    "enabled": true
+  },
+  {
+    "name": "Kashmir Vision",
+    "url": "https://kashmirvision.in/feed/",
+    "category": "kashmir",
+    "enabled": true
+  },
+  {
+    "name": "Kashmir Observer",
+    "url": "https://kashmirobserver.net/feed/",
+    "category": "kashmir",
+    "enabled": true
+  },
+  {
+    "name": "Free Press Kashmir",
+    "url": "https://freepresskashmir.news/feed/",
+    "category": "kashmir",
+    "enabled": false
+  },
+  {
+    "name": "Daily Excelsior",
+    "url": "https://www.dailyexcelsior.com/feed/",
+    "category": "kashmir",
+    "enabled": false
+  },
+  {
+    "name": "The Kashmiriyat",
+    "url": "https://thekashmiriyat.co.uk/feed/",
+    "category": "kashmir",
+    "enabled": false
+  },
+  {
+    "name": "Brighter Kashmir",
+    "url": "https://www.brighterkashmir.com/feed/",
+    "category": "kashmir",
+    "enabled": false
+  },
+  {
+    "name": "State Times",
+    "url": "https://statetimes.in/feed/",
+    "category": "kashmir",
+    "enabled": false
+  },
+  {
+    "name": "BBC News",
+    "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "Al Jazeera",
+    "url": "https://www.aljazeera.com/xml/rss/all.xml",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "DW",
+    "url": "https://rss.dw.com/xml/rss-en-all",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "Fox News",
+    "url": "https://moxie.foxnews.com/google-publisher/world.xml",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "CNBC",
+    "url": "https://www.cnbc.com/id/100727362/device/rss/rss.html",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "The Guardian",
+    "url": "https://www.theguardian.com/world/rss",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "France 24",
+    "url": "https://www.france24.com/en/rss",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "NPR",
+    "url": "https://feeds.npr.org/1004/rss.xml",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "Sky News",
+    "url": "https://feeds.skynews.com/feeds/rss/world.xml",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "The New York Times",
+    "url": "https://rss.nytimes.com/services/xml/rss/nyt/World.xml",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "TRT World",
+    "url": "https://www.trtworld.com/feed/rss.xml",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "CBS News",
+    "url": "https://www.cbsnews.com/latest/rss/world",
+    "category": "international",
+    "enabled": true
+  },
+  {
+    "name": "ABC News",
+    "url": "https://abcnews.com/abcnews/internationalheadlines",
+    "category": "international",
+    "enabled": true
+  }
+]

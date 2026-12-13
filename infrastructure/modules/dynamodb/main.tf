@@ -420,3 +420,57 @@ resource "aws_dynamodb_table" "account_deletion_audit" {
     Project     = var.project_name
   }
 }
+
+# ---------------------------------------------------------------------------
+# NewsArticles table — story 16.F5.1
+#
+# PK: category (S) — "kashmir" | "international".
+# SK: sort_key (S) — "<published_at>#<hash of url>", published_at as
+#   "2026-12-13T10:15:00Z". A descending query on one category returns the
+#   newest articles first (GET /v1/news, story 16.F5.2).
+#
+# TTL: ttl (N) — epoch seconds, set by the news_ingest Lambda to the article's
+#   published time + 7 days. DynamoDB removes expired rows within about 48 h,
+#   so readers must still filter on published_at.
+#
+# billing_mode: PAY_PER_REQUEST — about 250 writes an hour and bursty reads.
+# No GSI, no stream: articles are written once and read by category.
+# ---------------------------------------------------------------------------
+
+resource "aws_dynamodb_table" "news_articles" {
+  name         = "NewsArticles"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "category"
+  range_key    = "sort_key"
+
+  attribute {
+    name = "category"
+    type = "S"
+  }
+
+  attribute {
+    name = "sort_key"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "ttl"
+    enabled        = true
+  }
+
+  server_side_encryption {
+    enabled = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.point_in_time_recovery_enabled
+  }
+
+  deletion_protection_enabled = var.deletion_protection_enabled
+
+  tags = {
+    Name        = "NewsArticles"
+    Environment = var.environment
+    Project     = var.project_name
+  }
+}

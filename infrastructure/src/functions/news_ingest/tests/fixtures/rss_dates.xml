@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Dates</title><link>https://dates.example.net</link>
+<item><title>Future dated</title><link>https://dates.example.net/future</link><pubDate>Fri, 01 Jan 2027 00:00:00 GMT</pubDate></item>
+<item><title>Fresh</title><link>https://dates.example.net/fresh</link><pubDate>Sun, 13 Dec 2026 09:00:00 GMT</pubDate></item>
+<item><title>No date at all</title><link>https://dates.example.net/undated</link></item>
+<item><title>Garbage date</title><link>https://dates.example.net/garbage</link><pubDate>not a date</pubDate></item>
+<item><title>Ten days old</title><link>https://dates.example.net/old</link><pubDate>Thu, 03 Dec 2026 12:00:00 GMT</pubDate></item>
+<item><title>Seven days minus a minute</title><link>https://dates.example.net/edge</link><pubDate>Sun, 06 Dec 2026 12:01:00 GMT</pubDate></item>
+</channel></rss>

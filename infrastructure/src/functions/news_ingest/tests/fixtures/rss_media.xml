@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Example Daily</title>
+    <link>https://news.example.com</link>
+    <atom:link href="https://news.example.com/rss" rel="self"/>
+    <item>
+      <title>Bridge reopens after &lt;b&gt;flood&lt;/b&gt; repairs &amp;amp; checks</title>
+      <link>https://news.example.com/a/bridge-reopens#comments</link>
+      <description><![CDATA[<p>The <strong>main bridge</strong> reopened on Sunday.</p><script>alert(1)</script><p>Officials said traffic will return slowly.</p>]]></description>
+      <pubDate>Sun, 13 Dec 2026 08:53:59 +0530</pubDate>
+      <media:content url="https://img.example.com/small.jpg" width="240" height="135" medium="image"/>
+      <media:content url="https://img.example.com/large.jpg" width="1280" height="960" medium="image"/>
+      <media:thumbnail url="https://img.example.com/thumb.jpg" width="100"/>
+    </item>
+    <item>
+      <title>Enclosure image only</title>
+      <link>https://news.example.com/a/enclosure</link>
+      <description>Plain text description.</description>
+      <pubDate>Sun, 13 Dec 2026 07:00:00 GMT</pubDate>
+      <enclosure url="https://img.example.com/enclosed.jpg" length="1234" type="image/jpeg"/>
+    </item>
+    <item>
+      <title>Audio enclosure is not an image</title>
+      <link>https://news.example.com/a/audio</link>
+      <description>Podcast episode.</description>
+      <pubDate>Sun, 13 Dec 2026 06:00:00 GMT</pubDate>
+      <enclosure url="https://cdn.example.com/episode.mp3" length="99" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>Image inside the description</title>
+      <link>/a/relative-link</link>
+      <description><![CDATA[<img src="/images/inline.png" alt="x"/> Story text follows here.]]></description>
+      <pubDate>Sun, 13 Dec 2026 05:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Insecure image is dropped</title>
+      <link>https://news.example.com/a/http-image</link>
+      <description>Text only.</description>
+      <pubDate>Sun, 13 Dec 2026 04:00:00 GMT</pubDate>
+      <media:content url="http://img.example.com/insecure.jpg" medium="image"/>
+    </item>
+    <item>
+      <title>Image in content only</title>
+      <link>https://news.example.com/a/content-image</link>
+      <pubDate>Sun, 13 Dec 2026 03:00:00 GMT</pubDate>
+      <content:encoded><![CDATA[<div><img src="https://img.example.com/body.jpg"/><p>Full body text that is the snippet source when there is no description.</p></div>]]></content:encoded>
+    </item>
+    <item>
+      <title>Script link is dropped</title>
+      <link>javascript:alert(1)</link>
+      <description>Bad link.</description>
+    </item>
+    <item>
+      <title></title>
+      <link>https://news.example.com/a/no-title</link>
+    </item>
+  </channel>
+</rss>

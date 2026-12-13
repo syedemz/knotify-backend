@@ -239,6 +239,21 @@ class TestBuild(unittest.TestCase):
             f"tests/ should be excluded from zip. Got: {names}",
         )
 
+    def test_given_function_with_json_data_file_when_build_then_it_is_in_the_zip_but_test_fixtures_are_not(self):
+        src_root, build_dir = self._make_src_root({
+            "functions/my_func/handler.py": "def handler(e, c): return {}",
+            "functions/my_func/news_feeds.json": "[]",
+            "functions/my_func/tests/fixtures/sample.json": "{}",
+        })
+
+        rc = build("my_func", src_root, build_dir)
+
+        self.assertEqual(rc, 0)
+        with zipfile.ZipFile(build_dir / "my_func.zip") as zf:
+            names = zf.namelist()
+        self.assertIn("news_feeds.json", names)
+        self.assertFalse(any("tests" in n for n in names), names)
+
     def test_given_nonexistent_function_when_build_then_returns_nonzero(self):
         src_root, build_dir = self._make_src_root({})
         rc = build("nonexistent_func", src_root, build_dir)

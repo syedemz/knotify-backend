@@ -236,6 +236,9 @@ module "iam_roles" {
   # Scope push_fanout DynamoDB data-plane permissions on PushNotificationTokens (story 8.10).
   push_notification_tokens_table_arn = module.dynamodb.push_notification_tokens_arn
 
+  # Scope the news_ingest role's PutItem and Query to the NewsArticles table (story 16.F5.1).
+  news_articles_table_arn = module.dynamodb.news_articles_arn
+
   # expo_push_secret_arn is intentionally omitted in dev (no Expo prod credential).
   # The IAM policy uses a wildcard fallback pattern that validates but won't match
   # any real secret in the dev account.
@@ -2042,6 +2045,28 @@ module "photos" {
   api_id            = module.api_gateway.api_id
   api_execution_arn = module.api_gateway.api_execution_arn
   authorizer_id     = module.api_gateway.authorizer_id
+}
+
+# ---------------------------------------------------------------------------
+# news_ingest Lambda — story 16.F5.1
+#
+# Hourly (var.news_refresh_rate) EventBridge schedule: reads the reviewed feed
+# list news_feeds.json, takes the newest items of each enabled feed and stores
+# the new ones in the NewsArticles table. One alarm per enabled feed fires when
+# it yields nothing usable for 24 hours.
+#
+# Placement: OUTSIDE the VPC — needs the internet, uses no database. No layers.
+# ---------------------------------------------------------------------------
+
+module "news_ingest" {
+  source = "../../modules/news_ingest"
+
+  function_name     = "knotify-news-ingest-${var.environment}"
+  filename          = "${path.module}/../../../build/news_ingest.zip"
+  role_arn          = module.iam_roles.role_arns["news_ingest"]
+  table_name        = module.dynamodb.news_articles_table_name
+  feeds_file        = "${path.module}/../../src/functions/news_ingest/news_feeds.json"
+  news_refresh_rate = var.news_refresh_rate
 }
 
 # ---------------------------------------------------------------------------

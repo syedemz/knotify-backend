@@ -160,3 +160,9 @@ variable "require_identity_document" {
   type        = bool
   default     = false
 }
+
+variable "news_refresh_rate" {
+  description = "Story 16.F5.1. How often the news feeds are read, as an EventBridge rate: '1 hour' (default), '6 hours', '30 minutes'. Singular unit for 1, plural otherwise."
+  type        = string
+  default     = "1 hour"
+}
