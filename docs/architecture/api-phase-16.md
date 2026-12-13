@@ -414,12 +414,7 @@ grant; the owner must grant again. Turning the avatar on (`PATCH
 
 ## `display_photo` and `gallery` (story 16.F2.6)
 
-Built and implemented in `knotify_obs/photo_visibility.py`; no endpoint returns it
-yet. Stories 16.F2.7 (deck, search, bookmarks, blocks, username lookup,
-notifications) and 16.F2.8 (friends, profiles, own profile) switch the endpoints
-over. After that, `photo_url`, `chosen_profile_avatar` and raw S3 keys disappear
-from those responses. The client never chooses a tier and never decides whether
-a picture is clear: it renders what it is given.
+Built and implemented in `knotify_obs/photo_visibility.py`. Story 16.F2.7 switched the public-tier endpoints over (deck, search, bookmarks, blocked list, username lookup, notifications; see "Changed responses (story 16.F2.7)" at the end of this file). Story 16.F2.8 switches friends, profile by id and own profile. The client never chooses a tier and never decides whether a picture is clear: it renders what it is given.
 
 ### Shapes
 
@@ -525,3 +520,74 @@ Row 5  { "display_photo": { ...as row 3... } }          // no "gallery" key
   a dev PC: 40 URLs in 57 ms on the first call (includes parsing the key) and
   23 ms afterwards. Lambda arm64 timings are to be read from the F2.7 latency
   check.
+
+
+## Changed responses (story 16.F2.7)
+
+Six public-tier endpoints now return the server-decided `display_photo` (shape
+and cases in the section above). Every one of them stopped returning
+`photo_url`, `chosen_profile_avatar` and any raw S3 key. **Old app builds read
+those removed fields, so they show the default picture until the user updates;
+this is accepted by the phase 16 PRD.** New builds render only `display_photo`.
+
+Tier is chosen by the server (see "Which tier a screen gets"). A viewer who is
+a friend of the card's owner still gets PUBLIC tier on these screens: a blurred
+photo stays blurred on the deck and in search even for a friend. None of these
+responses carries a `gallery`.
+
+`display_photo` is read from the live `users` row, never from `deck_view`: when
+a user hides their photos the next deck request already shows them blurred, no
+`deck_view` refresh needed. The deck page itself (ordering, paging, cursor) is
+unchanged; it now always joins the live `users` row (`deck_view dv JOIN users
+uc`), for the page and for the pool count, so both count the same rows.
+
+| Endpoint | Tier | Where `display_photo` is | Removed |
+| --- | --- | --- | --- |
+| `GET /v1/match/deck` | PUBLIC | each item of `results` | `photo_url`, `chosen_profile_avatar` |
+| `POST /v1/match/search` | PUBLIC | each item of `results` | `photo_url`, `chosen_profile_avatar` |
+| `GET /v1/bookmarks` | PUBLIC | each item of `bookmarks` | `photo_url`, `chosen_profile_avatar` |
+| `GET /v1/blocks` | PUBLIC | each item of `blocks` | `photo_url` |
+| `GET /v1/profiles?username=` | PUBLIC | top level of the object | `photo_url`, `chosen_profile_avatar` |
+| `GET /v1/notifications` | FRIEND per actor who is currently a friend, otherwise PUBLIC | each item as `actor_display_photo` | `actor_photo_url` |
+
+Examples (a user who hid photos: blurred; a user with an avatar; nobody found):
+
+```
+GET /v1/match/deck
+{
+  "results": [
+    { "user_id": "cccccccc-0000-4000-8000-000000000001", "username": "zed", "age": 27,
+      "first_name": "Z", "last_name": "E", "sex": "Female", "...": "...",
+      "display_photo": { "kind": "photo", "photo_id": "11111111-1111-4111-8111-000000000001",
+                         "blurred": true,
+                         "urls": { "thumb": "https://d222.cloudfront.net/<h>/MainProfilePic/11111111-.../blur_thumb.webp?Expires=...&Signature=...&Key-Pair-Id=...",
+                                   "card":  "https://d222.cloudfront.net/<h>/MainProfilePic/11111111-.../blur_card.webp?..." },
+                         "expires_at": "2026-12-13T14:45:00Z" } },
+    { "user_id": "cccccccc-0000-4000-8000-000000000002", "...": "...",
+      "display_photo": { "kind": "avatar", "avatar_key": "female1" } },
+    { "user_id": "cccccccc-0000-4000-8000-000000000003", "...": "...",
+      "display_photo": { "kind": "default" } }
+  ],
+  "next_cursor": "..."
+}
+```
+
+```
+GET /v1/notifications            (the row's actor is a current friend, photos shared with friends)
+[ { "notification_id": "...", "type": "friend_request_accepted", "actor_user_id": "cccccccc-...",
+    "actor_first_name": "Z",
+    "actor_display_photo": { "kind": "photo", "photo_id": "...", "blurred": false,
+                             "urls": { "thumb": "...", "card": "...", "full": "..." },
+                             "expires_at": "2026-12-13T14:45:00Z" },
+    "room_id": null, "read_at": null, "created_at": "..." } ]
+```
+
+Notes for the client:
+
+- `actor_display_photo` is `{ "kind": "default" }` when the actor is unknown or
+  deleted, or when the lookup failed; the list itself never fails because of it.
+- A user who sends a friend request (a non-friend) gets PUBLIC tier in the bell;
+  after the request is accepted, the same actor resolves at FRIEND tier.
+- A blocked user's `display_photo` in `GET /v1/blocks` is PUBLIC tier too.
+- Friends list and profile by id (`GET /v1/friends`, `GET /v1/profiles/{userId}`)
+  still return the old fields until story 16.F2.8.

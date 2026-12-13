@@ -2369,3 +2369,26 @@ run "role_arns_output_contains_photos_writer" {
     error_message = "role_arns[photos_writer] must be wired to aws_iam_role.photos_writer.arn"
   }
 }
+
+run "display_photo_lambdas_read_only_the_two_cf_signing_secrets" {
+  command = plan
+
+  variables {
+    environment                      = "test"
+    aurora_master_user_secret_arn    = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    male_cf_signing_key_secret_arn   = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify-test/cf-signing-key-male-AbCdEf"
+    female_cf_signing_key_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify-test/cf-signing-key-female-GhIjKl"
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_iam_role_policy.display_photo_cf_signing_keys)) == toset(["aurora_reader_match", "aurora_writer", "blocks_writer", "friends_writer", "notifications_reader"])
+      && one(data.aws_iam_policy_document.uploads_writer_cf_signing_keys.statement).actions == toset(["secretsmanager:GetSecretValue"])
+      && one(data.aws_iam_policy_document.uploads_writer_cf_signing_keys.statement).resources == toset([
+        "arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify-test/cf-signing-key-male-AbCdEf",
+        "arn:aws:secretsmanager:eu-central-1:123456789012:secret:knotify-test/cf-signing-key-female-GhIjKl",
+      ])
+    )
+    error_message = "match, bookmarks/profile, blocks, friends and notifications roles get GetSecretValue on exactly the two CF signing secrets (story 16.F2.7)"
+  }
+}

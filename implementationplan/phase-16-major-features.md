@@ -1,6 +1,6 @@
 phase: 16
 title: Major features — Google sign-in, real photos with blur/avatar privacy, ID documents, email sender, news, reels
-last_updated: 2026-12-13 (16.F2.6 single visibility resolver `knotify_obs/photo_visibility.py` + cached CloudFront signer shipped, 99 resolver tests incl. hand-written exhaustive table; 16.F2.5 per-friend photo access shipped: PUT/DELETE /v1/friends/{userId}/photo-access, photos_shared_by_me on GET /v1/friends, grants removed with the friendship on unfriend, block and account deletion; 16.F2.4 photo-settings endpoint + legacy profile_image_keys import via the async processor shipped (migration 0028); 16.F2.3 photo gallery endpoints + async processing shipped, live checks gated until group A merge; 16.F2.2 image layer, photo_variants and bucket hardening shipped; 16.F2.1 schema migration 0026 shipped; created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
+last_updated: 2026-12-13 (16.F2.7 display_photo on deck, search, bookmarks, blocks, username lookup, notifications (actor_display_photo, tier per actor in one batch), deck always joins live users, CloudFront signing env + secret read on match/bookmarks/blocks/notifications/friends/profile, resolver overhead 26 ms p95 for a 20-card deck with real RSA signing (mocked DB), live p95 check pending group A merge; 16.F2.6 single visibility resolver `knotify_obs/photo_visibility.py` + cached CloudFront signer shipped, 99 resolver tests incl. hand-written exhaustive table; 16.F2.5 per-friend photo access shipped: PUT/DELETE /v1/friends/{userId}/photo-access, photos_shared_by_me on GET /v1/friends, grants removed with the friendship on unfriend, block and account deletion; 16.F2.4 photo-settings endpoint + legacy profile_image_keys import via the async processor shipped (migration 0028); 16.F2.3 photo gallery endpoints + async processing shipped, live checks gated until group A merge; 16.F2.2 image layer, photo_variants and bucket hardening shipped; 16.F2.1 schema migration 0026 shipped; created 2026-12-11; 2026-12-12 Instagram + WebP rules; 2026-12-13 brainstorm decisions: deployment groups A then B, legacy compatibility, async processing 50 s, endpoint docs, channels approved, F4.1 deferred; not started)
 
 context_summary: |
   Phase 16 is the backend counterpart to `knotify-frontend` phase 18. Source of
@@ -401,7 +401,7 @@ stories:
   - id: 16.F2.7
     title: Apply the resolver to every public-tier surface
     agent: backenddeveloper
-    done: false
+    done: true
     tracking_issue: 251
     depends_on: [16.F2.6]
     acceptance_criteria:
@@ -411,7 +411,7 @@ stories:
       - `photo_url`, `chosen_profile_avatar` and raw S3 keys are no longer in these responses.
       - Test — hide photos, then request the deck WITHOUT refreshing `deck_view`; the card is blurred.
       - Deck p95 latency measured before and after; more than 150 ms added must be explained.
-    notes: "Requires the CloudFront signing variables and secret access on the match, bookmarks, blocks, notifications, friends and profile Lambdas."
+    notes: "Requires the CloudFront signing variables and secret access on the match, bookmarks, blocks, notifications, friends and profile Lambdas. Shipped 2026-12-13: env via local.photo_signing_env, GetSecretValue via iam_roles display_photo_cf_signing_keys (aurora_writer is shared with soft-delete and hard-purge Lambdas, so they get the same read access). Local resolver overhead for a 20-card deck (mocked DB, real RSA signing, warm key): median 24 ms, p95 26 ms; mocked signing 0.3 ms; first call 63 ms (key parse) plus one Secrets Manager call per key; plus one extra DB round trip. Under the 150 ms limit. The live p95 before/after check runs after the group A merge (see context.md Active blockers)."
 
   - id: 16.F2.8
     title: Apply the resolver to friends and profile views

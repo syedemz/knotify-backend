@@ -74,7 +74,7 @@ import knotify_db
 import legacy_photo_import as legacy_photos
 import psycopg2.extras
 from knotify_db import encode_prefs
-from knotify_obs import init_logger, with_edge_secret
+from knotify_obs import init_logger, photo_visibility, with_edge_secret
 from knotify_obs.reference_enums import (
     ALLOWED_COUNTRIES,
     ALLOWED_DISTRICTS,
@@ -432,9 +432,9 @@ SELECT
 # Uses the partial unique index from migration 0010 for performance.
 _SELECT_DECK_BY_USERNAME_SQL = """
 SELECT
-    user_id, first_name, last_name, sex, age, chosen_profile_avatar,
-    current_residence_city, current_residence_country, job_title, last_name,
-    photo_url, profile_complete_verified, resident_country_code, username
+    user_id, first_name, last_name, sex, age,
+    current_residence_city, current_residence_country, job_title,
+    profile_complete_verified, resident_country_code, username
 FROM users
 WHERE lower(username) = lower(%s)
   AND deleted_at IS NULL
@@ -1313,8 +1313,9 @@ def _handle_get_profiles_by_username(event: dict, user_id: str, user_sex: str) -
     """
     GET /v1/profiles?username=<value> — case-insensitive exact username search.
 
-    Returns the deck-view subset for the single matching opposite-sex user.
-    Returns 404 when no match or RLS hides the result (same-sex user).
+    Returns the deck-view subset for the single matching opposite-sex user, with
+    `display_photo` resolved at PUBLIC tier (story 16.F2.7; `photo_url` and
+    `chosen_profile_avatar` are no longer returned). Returns 404 when no match or RLS hides the result (same-sex user).
     """
     qs = event.get("queryStringParameters") or {}
     username = qs.get("username", "").strip()
@@ -1330,6 +1331,9 @@ def _handle_get_profiles_by_username(event: dict, user_id: str, user_sex: str) -
                 if row is None:
                     return _json_response(404, {"error": "not_found"})
                 profile = _filter_to_deck_view(_row_to_dict(row, cur.description))
+                photo_visibility.attach_display_photos(
+                    cur, [profile], user_id, photo_visibility.Tier.PUBLIC
+                )
     except Exception:
         conn.close()
         global _conn

@@ -73,6 +73,18 @@ locals {
     subnet_ids         = one(module.networking[*].private_subnet_ids)
     security_group_ids = [one(module.networking[*].lambda_security_group_id)]
   }
+
+  # CloudFront signing config for knotify_obs.photo_visibility (story 16.F2.7).
+  # Merged into every Lambda that returns display_photo. The role of each of those
+  # Lambdas also gets GetSecretValue on exactly the two secrets (iam_roles module).
+  photo_signing_env = {
+    MALE_CF_DOMAIN               = module.photos_cloudfront.male_cf_domain
+    FEMALE_CF_DOMAIN             = module.photos_cloudfront.female_cf_domain
+    MALE_CF_KEY_PAIR_ID          = module.photos_cloudfront.male_cf_key_pair_id
+    FEMALE_CF_KEY_PAIR_ID        = module.photos_cloudfront.female_cf_key_pair_id
+    MALE_CF_SIGNING_KEY_SECRET   = module.photos_cloudfront.male_cf_signing_key_secret_name
+    FEMALE_CF_SIGNING_KEY_SECRET = module.photos_cloudfront.female_cf_signing_key_secret_name
+  }
 }
 
 module "networking" {
@@ -649,7 +661,7 @@ module "profile" {
 
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.photo_signing_env, {
     DB_SECRET_NAME = "knotify-${var.environment}-app-user-credential"
     EDGE_SECRET    = module.cloudfront.edge_secret
 
@@ -761,7 +773,7 @@ module "blocks" {
 
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.photo_signing_env, {
     DB_SECRET_NAME   = "knotify-${var.environment}-app-user-credential"
     EDGE_SECRET      = module.cloudfront.edge_secret
     TABLE_CHAT_ROOMS = module.dynamodb.chat_rooms_table_name
@@ -836,7 +848,7 @@ module "friends" {
 
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.photo_signing_env, {
     DB_SECRET_NAME      = "knotify-${var.environment}-app-user-credential"
     EDGE_SECRET         = module.cloudfront.edge_secret
     TABLE_CHAT_ROOMS    = module.dynamodb.chat_rooms_table_name
@@ -940,7 +952,7 @@ module "bookmarks" {
 
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.photo_signing_env, {
     DB_SECRET_NAME = "knotify-${var.environment}-app-user-credential"
     EDGE_SECRET    = module.cloudfront.edge_secret
   })
@@ -1018,7 +1030,7 @@ module "match" {
 
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.photo_signing_env, {
     DB_SECRET_NAME = "knotify-${var.environment}-app-user-credential"
     EDGE_SECRET    = module.cloudfront.edge_secret
   })
@@ -1842,7 +1854,7 @@ module "notifications_reader" {
   role_arn      = module.iam_roles.role_arns["notifications_reader"]
 
   db_secret_name = "knotify-${var.environment}-app-user-credential"
-  db_env_vars    = local.db_env_vars
+  db_env_vars    = merge(local.db_env_vars, local.photo_signing_env)
 
   layers = [
     module.observability_layer.layer_arn,

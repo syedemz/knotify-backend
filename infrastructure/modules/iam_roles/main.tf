@@ -2020,6 +2020,33 @@ resource "aws_iam_role_policy" "uploads_writer_cf_signing_keys" {
   policy = data.aws_iam_policy_document.uploads_writer_cf_signing_keys.json
 }
 
+# ---------------------------------------------------------------------------
+# GetSecretValue on the two CloudFront signing key secrets for every Lambda
+# that returns display_photo through knotify_obs.photo_visibility (story
+# 16.F2.7): match (aurora_reader_match), bookmarks + profile (aurora_writer),
+# blocks (blocks_writer), friends (friends_writer), notifications
+# (notifications_reader). Exactly those two secrets, nothing else.
+# NOTE: aurora_writer is also used by the soft-delete and hard-purge Lambdas, so
+# they get the same read access until that role is split.
+# ---------------------------------------------------------------------------
+locals {
+  display_photo_role_names = {
+    aurora_reader_match  = aws_iam_role.aurora_reader_match.name
+    aurora_writer        = aws_iam_role.aurora_writer.name
+    blocks_writer        = aws_iam_role.blocks_writer.name
+    friends_writer       = aws_iam_role.friends_writer.name
+    notifications_reader = aws_iam_role.notifications_reader.name
+  }
+}
+
+resource "aws_iam_role_policy" "display_photo_cf_signing_keys" {
+  for_each = local.display_photo_role_names
+
+  name   = "display-photo-cf-signing-keys"
+  role   = each.value
+  policy = data.aws_iam_policy_document.uploads_writer_cf_signing_keys.json
+}
+
 # ===========================================================================
 # Role: photos_writer (story 16.F2.3)
 #

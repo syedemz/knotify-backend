@@ -475,3 +475,28 @@ def resolve_display_photos(
             logger.exception("photo_visibility_build_failed")
             results[owner_id] = {"display_photo": dict(DEFAULT_DISPLAY_PHOTO)}
     return results
+
+
+def attach_display_photos(
+    cur,
+    rows: list[dict],
+    viewer_id: str,
+    tier: object | Mapping[str, object],
+    *,
+    id_key: str = "user_id",
+    out_key: str = "display_photo",
+) -> None:
+    """Add `out_key` (the display_photo only, never a gallery) to every row.
+
+    List surfaces (deck, search, bookmarks, blocked list, username lookup,
+    notifications) call this once with all their rows: one batch, no per-row
+    query. A row whose id is missing resolves to `default`.
+    """
+    if not rows:
+        return
+    resolved = resolve_display_photos(cur, [str(row[id_key]) for row in rows], viewer_id, tier)
+    for row in rows:
+        fragment = resolved.get(str(row[id_key]))
+        row[out_key] = (
+            fragment["display_photo"] if fragment else dict(DEFAULT_DISPLAY_PHOTO)
+        )

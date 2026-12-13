@@ -20,13 +20,16 @@ Implements two HTTP API Gateway v2 routes for the notifications bell dropdown:
         "actor_user_id": str | null,     # sender_user_id, else payload.from_user_id
         "actor_first_name": str | null,  # users.first_name, else stored sender_name /
                                          # payload.from_first_name
-        "actor_photo_url": str | null,   # users.photo_url, null when unknown
+        "actor_display_photo": object,   # photo_visibility display_photo; FRIEND
+                                         # tier for current friends, PUBLIC for
+                                         # everyone else; {"kind":"default"} when
+                                         # unknown. No photo_url / S3 key.
         "room_id": str | null,           # payload.room_id when present
       }
 
     Actor profile fields are enriched with ONE batched Postgres lookup per
     request.  If that lookup fails the rows degrade to the stored sender
-    name and a null photo — the endpoint never 500s because of enrichment.
+    name and the default picture — the endpoint never 500s because of enrichment.
 
   POST /v1/notifications/mark-all-read
     Bulk-sets read_at = now() on every unread row for the caller.
@@ -61,7 +64,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import knotify_db
-from knotify_obs import init_logger
+from knotify_obs import init_logger, photo_visibility
 
 # ---------------------------------------------------------------------------
 # Module-level singletons
@@ -88,9 +91,18 @@ _LIMIT_MAX: int = 50
 _DB_SECRET_NAME: str = os.environ.get("DB_SECRET_NAME", "")
 
 _SELECT_ACTORS_SQL = """
-SELECT user_id::text, first_name, photo_url
+SELECT user_id::text, first_name
 FROM users
 WHERE user_id = ANY(%s::uuid[]) AND deleted_at IS NULL
+"""
+
+# Which of the actors are current friends of the caller (one batch query).
+# friendships stores each pair once with user_a < user_b; unfriending deletes the row.
+_SELECT_FRIEND_ACTORS_SQL = """
+SELECT CASE WHEN user_a = %(me)s::uuid THEN user_b ELSE user_a END::text
+FROM friendships
+WHERE (user_a = %(me)s::uuid AND user_b = ANY(%(actors)s::uuid[]))
+   OR (user_b = %(me)s::uuid AND user_a = ANY(%(actors)s::uuid[]))
 """
 
 _dynamo = None
@@ -197,15 +209,20 @@ def _unmarshal_item(item: dict) -> dict:
                             or payload_fields.get("from_user_id"),
         "actor_first_name": item.get("sender_name", {}).get("S")
                             or payload_fields.get("from_first_name"),
-        "actor_photo_url":  None,
+        "actor_display_photo": dict(photo_visibility.DEFAULT_DISPLAY_PHOTO),
         "room_id":          payload_fields.get("room_id"),
     }
 
 
-def _fetch_actor_profiles(actor_ids: list[str], user_id: str, user_sex: str) -> dict[str, tuple]:
-    """Batch-load (first_name, photo_url) for the actors, keyed by user_id.
+def _fetch_actor_profiles(
+    actor_ids: list[str], user_id: str, user_sex: str
+) -> dict[str, tuple]:
+    """Batch-load (first_name, display_photo) for the actors, keyed by user_id.
 
-    Runs under the caller's RLS context (same as the blocks Lambda).
+    Runs under the caller's RLS context (same as the blocks Lambda). The tier is
+    chosen per actor by the server: FRIEND for current friends of the caller,
+    PUBLIC for everyone else (story 16.F2.7). The photo decision itself is made
+    only by knotify_obs.photo_visibility.
     """
     conn = _get_conn()
     try:
@@ -213,21 +230,38 @@ def _fetch_actor_profiles(actor_ids: list[str], user_id: str, user_sex: str) -> 
             with conn.cursor() as cur:
                 cur.execute(_SELECT_ACTORS_SQL, (actor_ids,))
                 rows = cur.fetchall()
+                cur.execute(
+                    _SELECT_FRIEND_ACTORS_SQL, {"me": user_id, "actors": actor_ids}
+                )
+                friend_ids = {row[0] for row in cur.fetchall()}
+                tiers = {
+                    actor_id: (
+                        photo_visibility.Tier.FRIEND
+                        if actor_id in friend_ids
+                        else photo_visibility.Tier.PUBLIC
+                    )
+                    for actor_id in actor_ids
+                }
+                photos = photo_visibility.resolve_display_photos(
+                    cur, actor_ids, user_id, tiers
+                )
     except Exception:
         global _conn
         conn.close()
         _conn = None
         raise
-    return {row[0]: (row[1], row[2]) for row in rows}
+    return {
+        row[0]: (row[1], photos.get(row[0], {}).get("display_photo")) for row in rows
+    }
 
 
 def _enrich_with_actor_profiles(
     notifications: list[dict], user_id: str, user_sex: str
 ) -> None:
-    """Overlay current users.first_name / photo_url onto the rows, in place.
+    """Overlay current users.first_name / display_photo onto the rows, in place.
 
     Enrichment is best-effort: on any failure the rows keep the stored
-    sender name and a null photo.
+    sender name and the default picture.
     """
     actor_ids = sorted({n["actor_user_id"] for n in notifications if n["actor_user_id"]})
     if not actor_ids:
@@ -243,9 +277,11 @@ def _enrich_with_actor_profiles(
     for notification in notifications:
         profile = profiles.get(notification["actor_user_id"])
         if profile is not None:
-            first_name, photo_url = profile
+            first_name, display_photo = profile
             notification["actor_first_name"] = first_name or notification["actor_first_name"]
-            notification["actor_photo_url"] = photo_url
+            if display_photo is not None:
+                # Only display_photo is used here; a gallery is never returned.
+                notification["actor_display_photo"] = display_photo
 
 
 # ---------------------------------------------------------------------------
