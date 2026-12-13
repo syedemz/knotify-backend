@@ -1617,6 +1617,7 @@ module "cognito_user_state" {
   filename      = "${path.module}/../../../build/cognito_user_state.zip"
   role_arn      = module.iam_roles.role_arns["cognito_user_state"]
   user_pool_id  = module.cognito.user_pool_id
+  layers        = [module.observability_layer.layer_arn]
 }
 
 # ---------------------------------------------------------------------------

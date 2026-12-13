@@ -248,6 +248,9 @@ resource "aws_iam_role_policy" "aurora_writer_app_user_credential" {
 
 # Allow the profile Lambda (aurora_writer role) to set the custom:profile_complete
 # Cognito attribute after a successful profile-completion flip (story 7.0b).
+# ListUsers (phase 16 F1.1) resolves the sub to the Cognito username first: a
+# Google account's username is Google_<id>, not the sub. ListUsers is a
+# pool-level action, so it is scoped to the same user pool ARN.
 # Scoped to the specific user pool ARN — not "*" — per least-privilege principle.
 # The default "" value is used in the IAM unit tests (which mock the cognito module);
 # the real ARN is plumbed from module.cognito.user_pool_arn in each env root module.
@@ -257,6 +260,7 @@ data "aws_iam_policy_document" "aurora_writer_cognito_profile_complete" {
     effect = "Allow"
     actions = [
       "cognito-idp:AdminUpdateUserAttributes",
+      "cognito-idp:ListUsers",
     ]
     resources = [
       var.cognito_user_pool_arn != "" ? var.cognito_user_pool_arn : "arn:aws:cognito-idp:*:*:userpool/*",
@@ -1436,7 +1440,9 @@ resource "aws_iam_role_policy" "write_audit_log_dynamodb" {
 #   cognito-idp:AdminDisableUser — needed for mode=disable
 #   cognito-idp:AdminDeleteUser  — needed for mode=delete
 #   cognito-idp:AdminGetUser     — needed to verify the already-disabled state
-# All three actions are scoped to the exact Cognito user pool ARN.
+#   cognito-idp:ListUsers        — resolves the sub to the Cognito username
+#                                  (a Google account is Google_<id>; phase 16 F1.1)
+# All four actions are scoped to the exact Cognito user pool ARN.
 # When cognito_user_pool_arn is empty (unit-test default), a wildcard fallback
 # is used so `terraform validate` passes in isolated module tests.
 # ===========================================================================
@@ -1464,6 +1470,7 @@ data "aws_iam_policy_document" "cognito_user_state_cognito" {
       "cognito-idp:AdminDisableUser",
       "cognito-idp:AdminDeleteUser",
       "cognito-idp:AdminGetUser",
+      "cognito-idp:ListUsers",
     ]
     resources = [
       var.cognito_user_pool_arn != "" ? var.cognito_user_pool_arn : "arn:aws:cognito-idp:*:*:userpool/*",

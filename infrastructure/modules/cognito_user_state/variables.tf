@@ -18,3 +18,9 @@ variable "user_pool_id" {
   type        = string
   default     = ""
 }
+
+variable "layers" {
+  description = "Lambda layer ARNs to attach. Pass the observability layer: the handler imports knotify_obs.resolve_cognito_username."
+  type        = list(string)
+  default     = []
+}

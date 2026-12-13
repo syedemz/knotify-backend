@@ -34,6 +34,11 @@ Public API (as specified in story 8.0):
                                      not event["requestContext"]["authorizer"]["jwt"]["claims"]);
                                      fail-closed when claim is absent
 
+Public API (phase 16, story F1.1):
+  resolve_cognito_username(user_pool_id, sub) -> str | None
+                                  → Cognito username for a sub (differs from the sub for
+                                    Google accounts), or None when the user does not exist
+
 NOTE: verify_cognito_jwt is rarely used in v1.  The HTTP API Cognito JWT
 authorizer (phase 5) handles routine validation natively — business Lambdas
 read claims from event.requestContext.authorizer.jwt.claims.  This helper
@@ -50,6 +55,7 @@ from knotify_obs._blocks import block_filter, is_blocked
 from knotify_obs._profile_complete import require_profile_complete
 from knotify_obs._profile_complete_appsync import require_profile_complete_appsync
 from knotify_obs._sign_url import sign_photo_url
+from knotify_obs._cognito_username import resolve_cognito_username
 
 __all__ = [
     "init_logger",
@@ -64,4 +70,5 @@ __all__ = [
     "require_profile_complete",
     "require_profile_complete_appsync",
     "sign_photo_url",
+    "resolve_cognito_username",
 ]

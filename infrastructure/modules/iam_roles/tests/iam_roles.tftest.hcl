@@ -2946,3 +2946,59 @@ run "role_arns_output_contains_the_file_deletion_roles" {
     error_message = "role_arns must expose delete_user_files and orphan_photo_sweep"
   }
 }
+
+# ---------------------------------------------------------------------------
+# Phase 16 F1.1 — ListUsers (sub -> Cognito username lookup), scoped to the
+# user pool ARN only, on the profile role (aurora_writer) and cognito_user_state.
+# ---------------------------------------------------------------------------
+run "aurora_writer_can_list_users_on_the_user_pool_only" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    cognito_user_pool_arn         = "arn:aws:cognito-idp:eu-central-1:123456789012:userpool/eu-central-1_TESTPOOL"
+  }
+
+  assert {
+    condition = contains(
+      flatten([for s in data.aws_iam_policy_document.aurora_writer_cognito_profile_complete.statement : tolist(s.actions)]),
+      "cognito-idp:ListUsers"
+    )
+    error_message = "aurora_writer must be allowed cognito-idp:ListUsers"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.aurora_writer_cognito_profile_complete.statement :
+      length(s.resources) == 1 && contains(s.resources, "arn:aws:cognito-idp:eu-central-1:123456789012:userpool/eu-central-1_TESTPOOL")
+    ])
+    error_message = "aurora_writer Cognito actions must be scoped to the user pool ARN only"
+  }
+}
+
+run "cognito_user_state_can_list_users_on_the_user_pool_only" {
+  command = plan
+
+  variables {
+    environment                   = "test"
+    aurora_master_user_secret_arn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rds!cluster-EXAMPLE-suffix"
+    cognito_user_pool_arn         = "arn:aws:cognito-idp:eu-central-1:123456789012:userpool/eu-central-1_TESTPOOL"
+  }
+
+  assert {
+    condition = contains(
+      flatten([for s in data.aws_iam_policy_document.cognito_user_state_cognito.statement : tolist(s.actions)]),
+      "cognito-idp:ListUsers"
+    )
+    error_message = "cognito_user_state must be allowed cognito-idp:ListUsers"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.cognito_user_state_cognito.statement :
+      length(s.resources) == 1 && contains(s.resources, "arn:aws:cognito-idp:eu-central-1:123456789012:userpool/eu-central-1_TESTPOOL")
+    ])
+    error_message = "cognito_user_state Cognito actions must be scoped to the user pool ARN only"
+  }
+}

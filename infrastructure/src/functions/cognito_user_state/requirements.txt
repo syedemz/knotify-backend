@@ -5,4 +5,4 @@
 #
 # No Aurora access (psycopg2 not needed).
 # No DynamoDB (no table writes).
-# No Lambda layers needed — Cognito IDP calls only, no knotify_obs layer required.
+# Needs the knotify-observability layer only for resolve_cognito_username (sub -> Cognito username).

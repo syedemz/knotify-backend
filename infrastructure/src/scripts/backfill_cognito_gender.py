@@ -27,7 +27,13 @@ Usage
 
 The script intentionally runs OUTSIDE Lambda — execute it from a developer
 workstation or a CI job with credentials that can read the DB secret and
-call cognito-idp:AdminUpdateUserAttributes on the user pool.
+call cognito-idp:ListUsers and cognito-idp:AdminUpdateUserAttributes on the
+user pool. The Cognito username is looked up from the sub for every user
+(knotify_obs.resolve_cognito_username), because a Google account's username is
+`Google_<id>`, not the sub. That is one ListUsers call per user; this is a
+one-off run, so no caching. The knotify_obs layer source is imported from
+src/layers/observability, so its dependencies (aws-lambda-powertools, PyJWT)
+must be installed in the environment running the script.
 
 Exit codes:
   0 — completed (look at logged counts for what actually changed)
@@ -40,12 +46,21 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from typing import Iterable
 
 import boto3
 import psycopg2
 import psycopg2.extras
+
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "layers", "observability"
+    ),
+)
+from knotify_obs import resolve_cognito_username  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -125,9 +140,13 @@ def _push_to_cognito(
         logger.info("dry_run user_id=%s sex=%s", user_id, sex)
         return True
     try:
+        username = resolve_cognito_username(user_pool_id, user_id, client=cognito)
+        if username is None:
+            logger.warning("failed user_id=%s error=no Cognito user has this sub", user_id)
+            return False
         cognito.admin_update_user_attributes(
             UserPoolId=user_pool_id,
-            Username=user_id,
+            Username=username,
             UserAttributes=[{"Name": "gender", "Value": sex}],
         )
         return True
