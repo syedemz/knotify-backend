@@ -1,7 +1,8 @@
 """
 Unit tests for the push_tokens Lambda handler.
 
-Story 8.11 — POST /v1/push-tokens
+Story 8.11 — POST /v1/push-tokens; one account per device and
+DELETE /v1/push-tokens/{device_id} (fix, 2026-12-20)
 
 Behaviour under test:
   - Valid request: PutItem on PushNotificationTokens, 200 response
@@ -73,6 +74,11 @@ def _make_module(dynamo_mock: MagicMock):
 
         obs.init_logger = _init_logger
         sys.modules["knotify_obs"] = obs
+
+    # The DeviceIndex lookup after a registration finds nobody else unless a
+    # test says otherwise (a bare MagicMock page would not be iterable).
+    if not isinstance(dynamo_mock.query.return_value, dict) and dynamo_mock.query.side_effect is None:
+        dynamo_mock.query.return_value = {"Items": []}
 
     # Patch boto3 at the module level so _get_dynamo() returns dynamo_mock.
     with patch("boto3.client", return_value=dynamo_mock):
@@ -387,3 +393,130 @@ def test_table_name_from_env_var(monkeypatch):
 
     assert resp["statusCode"] == 200
     assert dynamo_mock.put_item.call_args[1]["TableName"] == "CustomPushTokensTable"
+
+
+# ---------------------------------------------------------------------------
+# One account per device (fix 2026-12-20): signing in to a second account on
+# the same phone must stop the first account's pushes reaching that phone.
+# ---------------------------------------------------------------------------
+
+
+def _registration(sub: str = "user-b", device_id: str = "device-1") -> dict:
+    return _make_event(
+        body={"platform": "android", "push_token": "ExponentPushToken[t]", "device_id": device_id},
+        sub=sub,
+    )
+
+
+def test_registration_removes_other_users_rows_for_the_same_device():
+    """
+    Given user-a still holds a row for device-1,
+    when user-b registers device-1,
+    then user-a's row for device-1 is deleted and user-b's own row is kept.
+    """
+    dynamo_mock = MagicMock()
+    dynamo_mock.query.return_value = {
+        "Items": [
+            {"user_id": {"S": "user-a"}, "device_id": {"S": "device-1"}},
+            {"user_id": {"S": "user-b"}, "device_id": {"S": "device-1"}},
+        ]
+    }
+    mod = _make_module(dynamo_mock)
+
+    resp = _call_handler(mod, _registration())
+
+    assert resp["statusCode"] == 200
+    query_kwargs = dynamo_mock.query.call_args[1]
+    assert query_kwargs["IndexName"] == "DeviceIndex"
+    assert query_kwargs["ExpressionAttributeValues"] == {":d": {"S": "device-1"}}
+    dynamo_mock.delete_item.assert_called_once_with(
+        TableName="PushNotificationTokens",
+        Key={"user_id": {"S": "user-a"}, "device_id": {"S": "device-1"}},
+    )
+
+
+def test_registration_with_no_other_users_deletes_nothing():
+    dynamo_mock = MagicMock()
+    dynamo_mock.query.return_value = {"Items": [{"user_id": {"S": "user-b"}, "device_id": {"S": "device-1"}}]}
+    mod = _make_module(dynamo_mock)
+
+    assert _call_handler(mod, _registration())["statusCode"] == 200
+    dynamo_mock.delete_item.assert_not_called()
+
+
+def test_registration_follows_index_pages():
+    dynamo_mock = MagicMock()
+    dynamo_mock.query.side_effect = [
+        {"Items": [{"user_id": {"S": "user-a"}}], "LastEvaluatedKey": {"k": {"S": "1"}}},
+        {"Items": [{"user_id": {"S": "user-c"}}]},
+    ]
+    mod = _make_module(dynamo_mock)
+
+    _call_handler(mod, _registration())
+
+    assert dynamo_mock.query.call_args_list[1][1]["ExclusiveStartKey"] == {"k": {"S": "1"}}
+    removed = [c[1]["Key"]["user_id"]["S"] for c in dynamo_mock.delete_item.call_args_list]
+    assert removed == ["user-a", "user-c"]
+
+
+def test_failed_clean_up_still_reports_the_registration():
+    """The caller's own row is written first; a failing clean-up is logged, not surfaced."""
+    dynamo_mock = MagicMock()
+    dynamo_mock.query.side_effect = RuntimeError("index not ready")
+    mod = _make_module(dynamo_mock)
+
+    resp = _call_handler(mod, _registration())
+
+    assert resp["statusCode"] == 200
+    dynamo_mock.put_item.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# DELETE /v1/push-tokens/{device_id} — the app unregisters on sign-out.
+# ---------------------------------------------------------------------------
+
+
+def _delete_event(device_id: str, sub: str = "user-a", with_path_params: bool = True) -> dict:
+    event = {
+        "requestContext": {
+            "http": {"method": "DELETE", "path": f"/v1/push-tokens/{device_id}"},
+            "authorizer": {"jwt": {"claims": {"sub": sub}}},
+        },
+    }
+    if with_path_params:
+        event["pathParameters"] = {"device_id": device_id}
+    return event
+
+
+def test_delete_removes_only_the_callers_row():
+    dynamo_mock = MagicMock()
+    mod = _make_module(dynamo_mock)
+
+    resp = mod.handler(_delete_event("device-1", sub="user-a"), None)
+
+    assert resp["statusCode"] == 200
+    assert json.loads(resp["body"]) == {"unregistered": True}
+    dynamo_mock.delete_item.assert_called_once_with(
+        TableName="PushNotificationTokens",
+        Key={"user_id": {"S": "user-a"}, "device_id": {"S": "device-1"}},
+    )
+
+
+def test_delete_reads_the_device_from_the_path_when_no_path_parameters():
+    dynamo_mock = MagicMock()
+    mod = _make_module(dynamo_mock)
+
+    resp = mod.handler(_delete_event("device-9", with_path_params=False), None)
+
+    assert resp["statusCode"] == 200
+    assert dynamo_mock.delete_item.call_args[1]["Key"]["device_id"] == {"S": "device-9"}
+
+
+def test_delete_without_a_device_id_is_400():
+    dynamo_mock = MagicMock()
+    mod = _make_module(dynamo_mock)
+
+    resp = mod.handler(_delete_event(""), None)
+
+    assert resp["statusCode"] == 400
+    dynamo_mock.delete_item.assert_not_called()

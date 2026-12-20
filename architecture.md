@@ -1481,6 +1481,8 @@ Token lifecycle:
 
 - Mobile app registers token on startup (after user grants notification permission)
 - App calls a small REST endpoint `POST /v1/push-tokens` with `{platform, push_token, device_id, app_version}` to upsert
+- One account per device: on registration the endpoint deletes any other account's row for the same `device_id` (via the `DeviceIndex` GSI), so a phone that switches accounts stops receiving the previous account's pushes
+- On sign-out the app calls `DELETE /v1/push-tokens/{device_id}` to remove its own row (idempotent)
 - Tokens stale for >60 days are cleaned by scheduled Lambda
 - Tokens that Expo/SNS report as "DeviceNotRegistered" are deleted immediately by the `PushFanout` Lambda
 

@@ -308,6 +308,11 @@ resource "aws_dynamodb_table" "notifications" {
 #   delete a specific device's token on logout without invalidating others
 #   (see architecture.md §5.4).
 #
+# DeviceIndex GSI (PK device_id, KEYS_ONLY): lets the push-tokens Lambda find
+#   every account that still holds a row for a device, so a device registered
+#   by a new account stops receiving the previous account's pushes (one
+#   account per device; fix 2026-12-20).
+#
 # No stream needed: token registrations do not require fan-out. The Phase 8
 # push-fan-out Lambda reads tokens synchronously on demand when delivering
 # a push notification triggered by the Notifications stream.
@@ -337,6 +342,12 @@ resource "aws_dynamodb_table" "push_notification_tokens" {
   attribute {
     name = "device_id"
     type = "S"
+  }
+
+  global_secondary_index {
+    name            = "DeviceIndex"
+    hash_key        = "device_id"
+    projection_type = "KEYS_ONLY"
   }
 
   server_side_encryption {
