@@ -1553,6 +1553,15 @@ resource "aws_apigatewayv2_integration" "push_tokens" {
   payload_format_version = "2.0"
 }
 
+# Sign-out unregisters this device's token (fix 2026-12-20).
+resource "aws_apigatewayv2_route" "delete_push_token" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "DELETE /v1/push-tokens/{device_id}"
+  target             = "integrations/${aws_apigatewayv2_integration.push_tokens.id}"
+  authorization_type = "JWT"
+  authorizer_id      = module.api_gateway.authorizer_id
+}
+
 resource "aws_apigatewayv2_route" "post_push_tokens" {
   api_id             = module.api_gateway.api_id
   route_key          = "POST /v1/push-tokens"
@@ -1572,6 +1581,17 @@ resource "aws_lambda_permission" "push_tokens_api_gateway" {
   # Scoped to POST /v1/push-tokens via the execute-api ARN.
   # source_arn = api_execution_arn (NOT default_stage_arn) per hotfix #86.
   source_arn = "${module.api_gateway.api_execution_arn}/*/*/v1/push-tokens"
+}
+
+# DELETE /v1/push-tokens/{device_id}: the path carries the device id, so it
+# needs its own scoped permission.
+resource "aws_lambda_permission" "push_tokens_delete_api_gateway" {
+  statement_id  = "AllowPushTokensDeleteAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = module.push_tokens.function_name
+  qualifier     = "live"
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${module.api_gateway.api_execution_arn}/*/*/v1/push-tokens/*"
 }
 
 # ---------------------------------------------------------------------------

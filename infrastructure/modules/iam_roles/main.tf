@@ -1214,9 +1214,11 @@ resource "aws_iam_role_policy" "push_fanout_app_user_credential" {
 # NOT decorated with @require_profile_complete — token registration happens
 # at first app launch before onboarding completes.
 #
-# DynamoDB permission:
-#   dynamodb:PutItem on PushNotificationTokens only — no read, no delete,
-#   no other tables.  Least-privilege per codingprinciples.md.
+# DynamoDB permissions (PushNotificationTokens only, no other tables):
+#   dynamodb:PutItem    — register / refresh a token
+#   dynamodb:DeleteItem — DELETE /v1/push-tokens/{device_id}, and removing
+#                         other accounts' rows for the same device
+#   dynamodb:Query      — on DeviceIndex only, to find those rows
 # ===========================================================================
 
 resource "aws_iam_role" "push_tokens" {
@@ -1235,13 +1237,23 @@ resource "aws_iam_role_policy_attachment" "push_tokens_vpc_access" {
 # Default wildcard fallback is used only in isolated IAM unit tests.
 data "aws_iam_policy_document" "push_tokens_dynamodb" {
   statement {
-    sid    = "PushTokensPutItem"
+    sid    = "PushTokensWriteDelete"
     effect = "Allow"
     actions = [
       "dynamodb:PutItem",
+      "dynamodb:DeleteItem",
     ]
     resources = [
       var.push_notification_tokens_table_arn != "" ? var.push_notification_tokens_table_arn : "arn:aws:dynamodb:*:*:table/PushNotificationTokens",
+    ]
+  }
+
+  statement {
+    sid     = "PushTokensDeviceIndexQuery"
+    effect  = "Allow"
+    actions = ["dynamodb:Query"]
+    resources = [
+      var.push_notification_tokens_table_arn != "" ? "${var.push_notification_tokens_table_arn}/index/DeviceIndex" : "arn:aws:dynamodb:*:*:table/PushNotificationTokens/index/DeviceIndex",
     ]
   }
 }
